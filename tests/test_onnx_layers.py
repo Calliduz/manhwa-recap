@@ -8,10 +8,11 @@ import cv2
 import numpy as np
 import pytest
 
-from manhwa_recap.bubble_mask import detect_bubble_mask
+from manhwa_recap.bubble_mask import _normalize_mask_prob, detect_bubble_mask
 from manhwa_recap.models import PanelInfo, PanelManifest
 from manhwa_recap.onnx_layers import (
     MODEL_REGISTRY,
+    _infer_seg,
     classify_panel,
     ensure_model,
     prepare_chapter_layers,
@@ -401,3 +402,171 @@ def test_prepare_chapter_layers_fast_inpaint_skips_lama(tmp_path: Path, monkeypa
     assert results["001_01"]["kind"] == "fg_bg"
     assert results["001_01"]["bg_path"] is not None
     assert Path(results["001_01"]["bg_path"]).exists()
+
+
+def test_mask_normalization_handles_undershoot_255_and_logits():
+    # Tiny float32 undershoot (-1e-7) must stay ~0.0, NOT jump to sigmoid(0) = 0.5
+    undershoot = np.array([[-1e-7, 0.0], [0.5, 1.00001]], dtype=np.float32)
+    norm_u = _normalize_mask_prob(undershoot)
+    assert float(norm_u[0, 0]) == 0.0
+    assert float(norm_u[0, 1]) == 0.0
+    assert abs(float(norm_u[1, 0]) - 0.5) < 1e-6
+    assert float(norm_u[1, 1]) == 1.0
+
+    # Float32 [0, 255] mask must scale linearly by /255, NOT sigmoid
+    range_255 = np.array([[0.0, 63.75], [127.5, 255.0]], dtype=np.float32)
+    norm_255 = _normalize_mask_prob(range_255)
+    assert np.allclose(norm_255, np.array([[0.0, 0.25], [0.5, 1.0]], dtype=np.float32), atol=1e-4)
+
+    # Real negative logit range (min < -0.05) applies sigmoid
+    logits = np.array([[-4.0, 0.0], [4.0, 10.0]], dtype=np.float32)
+    norm_log = _normalize_mask_prob(logits)
+    assert float(norm_log[0, 0]) < 0.05
+    assert abs(float(norm_log[0, 1]) - 0.5) < 1e-5
+    assert float(norm_log[1, 0]) > 0.95
+
+
+def test_bubble_and_seg_handle_float32_undershoot_and_255_outputs():
+    img = np.full((120, 100, 3), (40, 40, 50), dtype=np.uint8)
+
+    class _FakeInput:
+        name = "input"
+        shape = [1, 3, 64, 64]
+
+    class _UndershootSegSess:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def run(self, outputs, feeds):
+            out = np.full((1, 1, 64, 64), -1e-7, dtype=np.float32)
+            out[0, 0, 20:40, 20:40] = 0.95
+            return [out]
+
+    class _Range255SegSess:
+        def get_inputs(self):
+            return [_FakeInput()]
+
+        def run(self, outputs, feeds):
+            out = np.zeros((1, 1, 64, 64), dtype=np.float32)
+            out[0, 0, 20:40, 20:40] = 255.0
+            return [out]
+
+    b_under = detect_bubble_mask(img, onnx_session=_UndershootSegSess())
+    assert b_under[5, 5] == 0
+    assert b_under[55, 45] == 255
+
+    s_under = _infer_seg(_UndershootSegSess(), img, size=64)
+    assert s_under[5, 5] == 0
+    assert s_under[55, 45] >= 240
+
+    s_255 = _infer_seg(_Range255SegSess(), img, size=64)
+    assert s_255[5, 5] == 0
+    assert s_255[55, 45] == 255
+
+
+def test_prepare_chapter_layers_gc_collects_cyclic_session_before_next_load(tmp_path: Path, monkeypatch):
+    import weakref
+
+    p1 = tmp_path / "p1.png"
+    _draw_panel_with_bubble_and_subject(p1)
+    manifest = PanelManifest(
+        chapter_id="ch_gc",
+        panels=[PanelInfo(id="001_01", path=str(p1), width=300, height=400, content_hash="h_gc")],
+    )
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    monkeypatch.setattr("manhwa_recap.onnx_layers.MODELS_DIR", models_dir)
+    for name in ("depth_anything_v2_small_q.onnx", "isnetis.onnx", "lama_fp32.onnx"):
+        (models_dir / name).write_bytes(b"stub")
+
+    refs: list[tuple[str, weakref.ReferenceType]] = []
+
+    class _CyclicSess:
+        def __init__(self, tag: str):
+            self.tag = tag
+            self._cycle = self  # forces GC (not just refcount) to reclaim
+
+    def _fake_load(path: Path, providers: list[str]):
+        # Every previously created session must already be reclaimed before loading next
+        for prev_tag, prev_ref in refs:
+            assert prev_ref() is None, f"Session {prev_tag} was still alive when loading {path.name}"
+        sess = _CyclicSess(path.name)
+        refs.append((path.name, weakref.ref(sess)))
+        return sess
+
+    monkeypatch.setattr("manhwa_recap.onnx_layers._load_session", _fake_load)
+    monkeypatch.setattr(
+        "manhwa_recap.onnx_layers._infer_depth",
+        lambda sess, bgr: np.full(bgr.shape[:2], 128, dtype=np.uint8),
+    )
+
+    def _fake_seg(sess, bgr: np.ndarray, size: int = 1024) -> np.ndarray:
+        m = np.zeros(bgr.shape[:2], dtype=np.uint8)
+        m[180:360, 90:210] = 255
+        return m
+
+    monkeypatch.setattr("manhwa_recap.onnx_layers._infer_seg", _fake_seg)
+    monkeypatch.setattr(
+        "manhwa_recap.onnx_layers._run_lama_crop",
+        lambda sess, bgr, mask: bgr.copy(),
+    )
+
+    prepare_chapter_layers(manifest, tmp_path / "cache", fast_inpaint=False, device="cpu")
+    assert len(refs) == 3
+    for tag, ref in refs:
+        assert ref() is None, f"Session {tag} leaked after prepare_chapter_layers returned"
+
+
+def test_prepare_chapter_layers_deduplicates_duplicate_content_hash(tmp_path: Path, monkeypatch):
+    import json
+
+    p1 = tmp_path / "p1.png"
+    p2 = tmp_path / "p2.png"
+    _draw_panel_with_bubble_and_subject(p1)
+    _draw_panel_with_bubble_and_subject(p2)
+    manifest = PanelManifest(
+        chapter_id="ch_dup",
+        panels=[
+            PanelInfo(id="001_01", path=str(p1), width=300, height=400, content_hash="dup_hash"),
+            PanelInfo(id="001_02", path=str(p2), width=300, height=400, content_hash="dup_hash"),
+            PanelInfo(id="001_03", path=str(p1), width=300, height=400, is_card=True, content_hash="dup_hash"),
+        ],
+    )
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    monkeypatch.setattr("manhwa_recap.onnx_layers.MODELS_DIR", models_dir)
+    for name in ("depth_anything_v2_small_q.onnx", "isnetis.onnx"):
+        (models_dir / name).write_bytes(b"stub")
+
+    calls = {"depth": 0, "seg": 0}
+
+    class _FakeSess:
+        pass
+
+    monkeypatch.setattr("manhwa_recap.onnx_layers._load_session", lambda path, providers: _FakeSess())
+
+    def _fake_depth(sess, bgr: np.ndarray) -> np.ndarray:
+        calls["depth"] += 1
+        return np.full(bgr.shape[:2], 128, dtype=np.uint8)
+
+    def _fake_seg(sess, bgr: np.ndarray, size: int = 1024) -> np.ndarray:
+        calls["seg"] += 1
+        m = np.zeros(bgr.shape[:2], dtype=np.uint8)
+        m[180:360, 90:210] = 255
+        return m
+
+    monkeypatch.setattr("manhwa_recap.onnx_layers._infer_depth", _fake_depth)
+    monkeypatch.setattr("manhwa_recap.onnx_layers._infer_seg", _fake_seg)
+
+    cache_dir = tmp_path / "cache"
+    results = prepare_chapter_layers(manifest, cache_dir, fast_inpaint=True, device="cpu")
+    assert calls["depth"] == 1
+    assert calls["seg"] == 1
+    assert results["001_01"]["kind"] == "fg_bg"
+    assert results["001_02"]["kind"] == "fg_bg"
+    assert results["001_03"]["kind"] == "card"
+    assert results["001_01"]["depth_path"] == results["001_02"]["depth_path"]
+    assert results["001_01"]["panel_path"] == str(p1)
+    assert results["001_02"]["panel_path"] == str(p2)
+    meta = json.loads((cache_dir / "dup_hash" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["kind"] == "fg_bg"

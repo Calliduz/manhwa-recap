@@ -14,7 +14,7 @@ import httpx
 import numpy as np
 import onnxruntime as ort
 
-from manhwa_recap.bubble_mask import detect_bubble_mask
+from manhwa_recap.bubble_mask import _normalize_mask_prob, detect_bubble_mask
 from manhwa_recap.config import CACHE_DIR, MODELS_DIR
 from manhwa_recap.models import PanelManifest
 
@@ -224,9 +224,8 @@ def _load_session(model_path: Path, providers: list[str]) -> ort.InferenceSessio
 
 
 def _unload_session(session) -> None:
-    """Release an ONNX session and force garbage collection to keep peak RAM low."""
+    """Release an ONNX session reference (caller must drop its binding before gc.collect())."""
     del session
-    gc.collect()
 
 
 def _infer_depth(session, bgr: np.ndarray) -> np.ndarray:
@@ -295,10 +294,7 @@ def _infer_seg(session, bgr: np.ndarray, size: int = 1024, hq_seg: bool = False)
 
     input_name = session.get_inputs()[0].name
     raw = session.run(None, {input_name: nchw})[0]
-    mask_2d = np.squeeze(raw).astype(np.float32)
-
-    if float(mask_2d.min()) < 0.0 or float(mask_2d.max()) > 1.5:
-        mask_2d = 1.0 / (1.0 + np.exp(-np.clip(mask_2d, -20.0, 20.0)))
+    mask_2d = _normalize_mask_prob(np.squeeze(raw))
 
     mh, mw = mask_2d.shape[:2]
     if (mh, mw) != (size, size):
@@ -455,6 +451,8 @@ def prepare_chapter_layers(
 
     results: dict[str, dict] = {}
     work_items: list[dict] = []
+    work_by_hash: dict[str, dict] = {}
+    card_entries: list[tuple[str, str, Path]] = []
 
     for panel in manifest.panels:
         panel_path = Path(panel.path)
@@ -463,15 +461,7 @@ def prepare_chapter_layers(
         panel_cache.mkdir(parents=True, exist_ok=True)
 
         if panel.id in card_set:
-            meta = {
-                "kind": "card",
-                "fg_cov": 0.0,
-                "depth_flipped": False,
-                "hq_seg": hq_seg,
-                "fast_inpaint": fast_inpaint,
-                "content_hash": content_hash,
-            }
-            (panel_cache / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            card_entries.append((panel.id, content_hash, panel_path))
             results[panel.id] = {
                 "panel_id": panel.id,
                 "content_hash": content_hash,
@@ -499,24 +489,49 @@ def prepare_chapter_layers(
             results[panel.id] = cached
             continue
 
-        work_items.append(
-            {
-                "panel": panel,
-                "path": panel_path,
-                "hash": content_hash,
-                "cache": panel_cache,
-                "kind": "depth_only",
+        existing_work = work_by_hash.get(content_hash)
+        if existing_work is not None:
+            existing_work["panels"].append((panel, panel_path))
+            continue
+
+        item = {
+            "panel": panel,
+            "panels": [(panel, panel_path)],
+            "path": panel_path,
+            "hash": content_hash,
+            "cache": panel_cache,
+            "kind": "depth_only",
+            "fg_cov": 0.0,
+            "depth_flipped": False,
+        }
+        work_by_hash[content_hash] = item
+        work_items.append(item)
+
+    # Persist card metadata only for hashes not shared with any non-card panel.
+    non_card_hashes = {
+        (p.content_hash or _sha256_file(Path(p.path)))
+        for p in manifest.panels
+        if p.id not in card_set
+    }
+    for _, content_hash, _ in card_entries:
+        if content_hash not in non_card_hashes:
+            panel_cache = base_cache / content_hash
+            meta = {
+                "kind": "card",
                 "fg_cov": 0.0,
                 "depth_flipped": False,
+                "hq_seg": hq_seg,
+                "fast_inpaint": fast_inpaint,
+                "content_hash": content_hash,
             }
-        )
+            (panel_cache / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     if not work_items:
         return results
 
     total = len(work_items)
 
-    # Pass 1: Depth estimation (load -> run all -> unload).
+    # Pass 1: Depth estimation (load -> run all -> drop strong refs -> gc.collect).
     depth_model_path = ensure_model("depth")
     depth_sess = _load_session(depth_model_path, providers)
     try:
@@ -526,8 +541,12 @@ def prepare_chapter_layers(
             _write_png(item["cache"] / "depth.png", depth)
             _emit_progress(progress_cb, "depth", idx, total)
     finally:
-        _unload_session(depth_sess)
-        depth_sess = None
+        if depth_sess is not None:
+            _tmp = depth_sess
+            depth_sess = None
+            _unload_session(_tmp)
+            del _tmp
+        gc.collect()
 
     # Pass 2: Segmentation & depth polarity verification (load -> run all -> unload).
     seg_key = "birefnet_lite" if hq_seg else "isnet"
@@ -558,8 +577,12 @@ def prepare_chapter_layers(
             item["depth_flipped"] = flipped
             _emit_progress(progress_cb, "segment", idx, total)
     finally:
-        _unload_session(seg_sess)
-        seg_sess = None
+        if seg_sess is not None:
+            _tmp = seg_sess
+            seg_sess = None
+            _unload_session(_tmp)
+            del _tmp
+        gc.collect()
 
     # Pass 3: Flat speech-bubble protection mask (optional ONNX if present locally, else heuristic).
     bubble_model_path = MODELS_DIR / MODEL_REGISTRY["comic_text_detector"]["filename"]
@@ -572,8 +595,11 @@ def prepare_chapter_layers(
             _emit_progress(progress_cb, "bubble", idx, total)
     finally:
         if bubble_sess is not None:
-            _unload_session(bubble_sess)
+            _tmp = bubble_sess
             bubble_sess = None
+            _unload_session(_tmp)
+            del _tmp
+            gc.collect()
 
     # Pass 4: Background inpainting for fg_bg panels only (excluding bubble_mask).
     fg_bg_items = [item for item in work_items if item["kind"] == "fg_bg"]
@@ -598,10 +624,13 @@ def prepare_chapter_layers(
             _emit_progress(progress_cb, "inpaint", idx, len(fg_bg_items))
     finally:
         if lama_sess is not None:
-            _unload_session(lama_sess)
+            _tmp = lama_sess
             lama_sess = None
+            _unload_session(_tmp)
+            del _tmp
+            gc.collect()
 
-    # Write per-panel metadata and build return map.
+    # Write per-panel metadata and build return map (including deduplicated aliases).
     for item in work_items:
         panel = item["panel"]
         panel_cache: Path = item["cache"]
@@ -617,19 +646,20 @@ def prepare_chapter_layers(
             "content_hash": item["hash"],
         }
         (panel_cache / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        results[panel.id] = {
-            "panel_id": panel.id,
-            "content_hash": item["hash"],
-            "kind": kind,
-            "fg_cov": item["fg_cov"],
-            "cache_dir": str(panel_cache),
-            "panel_path": str(item["path"]),
-            "depth_path": str(panel_cache / "depth.png"),
-            "fg_mask_path": str(panel_cache / "fg_mask.png"),
-            "bubble_mask_path": str(panel_cache / "bubble_mask.png"),
-            "bg_path": str(panel_cache / "bg.png") if kind == "fg_bg" else None,
-            "depth_flipped": item["depth_flipped"],
-        }
+        for p_info, p_path in item["panels"]:
+            results[p_info.id] = {
+                "panel_id": p_info.id,
+                "content_hash": item["hash"],
+                "kind": kind,
+                "fg_cov": item["fg_cov"],
+                "cache_dir": str(panel_cache),
+                "panel_path": str(p_path),
+                "depth_path": str(panel_cache / "depth.png"),
+                "fg_mask_path": str(panel_cache / "fg_mask.png"),
+                "bubble_mask_path": str(panel_cache / "bubble_mask.png"),
+                "bg_path": str(panel_cache / "bg.png") if kind == "fg_bg" else None,
+                "depth_flipped": item["depth_flipped"],
+            }
 
     return results
 

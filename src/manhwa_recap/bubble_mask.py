@@ -65,6 +65,23 @@ def _extract_spatial_mask(outputs: list, in_h: int, in_w: int) -> np.ndarray | N
     return None
 
 
+def _normalize_mask_prob(raw_mask: np.ndarray) -> np.ndarray:
+    """Normalize a raw ONNX mask (uint8 [0..255], float [0..1]/[0..255], or logits) to float32 [0..1]."""
+    is_uint8 = raw_mask.dtype == np.uint8
+    mask_f = raw_mask.astype(np.float32)
+    m_min = float(mask_f.min())
+    m_max = float(mask_f.max())
+    if is_uint8:
+        if m_max > 1.0:
+            mask_f = mask_f / 255.0
+        return np.clip(mask_f, 0.0, 1.0)
+    if m_min < -0.05:
+        return 1.0 / (1.0 + np.exp(-np.clip(mask_f, -20.0, 20.0)))
+    if m_max > 1.5:
+        return np.clip(mask_f / 255.0, 0.0, 1.0)
+    return np.clip(mask_f, 0.0, 1.0)
+
+
 def _detect_with_onnx(bgr: np.ndarray, onnx_session) -> np.ndarray:
     """Run comic-text-detector style ONNX inference and return a 0/255 uint8 mask."""
     orig_h, orig_w = bgr.shape[:2]
@@ -89,17 +106,7 @@ def _detect_with_onnx(bgr: np.ndarray, onnx_session) -> np.ndarray:
     if raw_mask is None:
         return np.zeros((orig_h, orig_w), dtype=np.uint8)
 
-    is_uint8 = raw_mask.dtype == np.uint8
-    mask_f = raw_mask.astype(np.float32)
-    m_min = float(mask_f.min())
-    m_max = float(mask_f.max())
-    if is_uint8:
-        if m_max > 1.0:
-            mask_f = mask_f / 255.0
-    elif m_min < 0.0:
-        mask_f = 1.0 / (1.0 + np.exp(-np.clip(mask_f, -20.0, 20.0)))
-    elif m_max > 1.5:
-        mask_f = mask_f / 255.0
+    mask_f = _normalize_mask_prob(raw_mask)
 
     # Map cropped region back to original dimensions.
     crop_h = max(1, int(round(mask_f.shape[0] * (resized_h / float(in_h)))))
