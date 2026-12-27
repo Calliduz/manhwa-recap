@@ -1,0 +1,281 @@
+"""Tests for Task 10: Local FastAPI Studio UI server, SSE job streaming, and security."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import threading
+import time
+
+from fastapi.testclient import TestClient
+import pytest
+
+from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent
+from manhwa_recap.ui.server import create_app, launch_ui
+
+
+def test_ui_index_and_sources_endpoints():
+    client = TestClient(create_app())
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Manhwa Recap Studio" in r.text
+    # No external CDN stylesheets or scripts
+    assert not re.search(r'<(?:script|link)[^>]+(?:src|href)=["\']https?://', r.text, re.I)
+    # Required accessibility & motion craft details
+    assert "<dialog" in r.text
+    assert "prefers-reduced-motion" in r.text
+    assert "scale(0.97)" in r.text
+    assert "@media (hover: hover) and (pointer: fine)" in r.text
+
+    s = client.get("/api/sources")
+    assert s.status_code == 200
+    ids = [item["id"] for item in s.json()["sources"]]
+    assert {"local_folder", "archive", "opds"}.issubset(set(ids))
+
+
+def test_voices_endpoint_and_validation(monkeypatch):
+    monkeypatch.setattr(
+        "manhwa_recap.ui.server.list_voices",
+        lambda prov: ["en-US-AndrewMultilingualNeural", "en-US-AriaNeural"] if prov == "edge" else [],
+    )
+    client = TestClient(create_app())
+
+    ok = client.get("/api/voices/edge")
+    assert ok.status_code == 200
+    assert ok.json()["provider"] == "edge"
+    assert "en-US-AriaNeural" in ok.json()["voices"]
+
+    bad = client.get("/api/voices/unknown_provider")
+    assert bad.status_code == 400
+
+
+def test_settings_never_return_plaintext_secrets(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("MANHWA_RECAP_ENV_PATH", str(env_file))
+    client = TestClient(create_app())
+
+    initial = client.get("/api/settings").json()
+    assert initial["GEMINI_API_KEY"]["configured"] is False
+    assert initial["GEMINI_API_KEY"]["masked"] == ""
+
+    res = client.post("/api/settings", json={"GEMINI_API_KEY": "AIzaSySecretKey9999"})
+    assert res.status_code == 200
+    assert "SecretKey" not in res.text
+    assert "AIzaSySecretKey9999" not in res.text
+
+    got = client.get("/api/settings").json()
+    assert "SecretKey" not in str(got)
+    assert got["GEMINI_API_KEY"]["configured"] is True
+    assert got["GEMINI_API_KEY"]["masked"].endswith("9999")
+    assert "*" in got["GEMINI_API_KEY"]["masked"]
+
+    # Clearing removes configured state without leaking
+    cleared = client.post("/api/settings", json={"GEMINI_API_KEY": ""})
+    assert cleared.status_code == 200
+    assert cleared.json()["GEMINI_API_KEY"]["configured"] is False
+
+
+def test_upload_validation_and_storage(tmp_path, monkeypatch):
+    upload_dir = tmp_path / "uploads"
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+    client = TestClient(create_app())
+
+    # Valid multipart upload (audio)
+    res = client.post(
+        "/api/upload?kind=audio",
+        files={"file": ("voiceover.mp3", b"ID3fake-audio-bytes", "audio/mpeg")},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    saved = Path(body["path"])
+    assert saved.exists()
+    assert saved.resolve().parent == upload_dir.resolve()
+    assert saved.read_bytes() == b"ID3fake-audio-bytes"
+    assert saved.suffix == ".mp3"
+
+    # Valid raw binary upload (script)
+    raw = client.post(
+        "/api/upload?kind=script&filename=beats.json",
+        content=b'{"series_title":"Demo","chapter_id":"ch1","beats":[]}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert raw.status_code == 200
+    assert Path(raw.json()["path"]).suffix == ".json"
+
+    # Disallowed extension
+    bad_ext = client.post(
+        "/api/upload?kind=audio",
+        files={"file": ("malware.exe", b"MZ", "application/octet-stream")},
+    )
+    assert bad_ext.status_code == 400
+
+    # Wrong extension for category
+    wrong_kind = client.post(
+        "/api/upload?kind=audio",
+        files={"file": ("beats.json", b"{}", "application/json")},
+    )
+    assert wrong_kind.status_code == 400
+
+    # Path traversal rejected
+    traversal = client.post(
+        "/api/upload?kind=audio",
+        files={"file": ("../../escape.mp3", b"nope", "audio/mpeg")},
+    )
+    assert traversal.status_code == 400
+
+    traversal_win = client.post(
+        "/api/upload?kind=audio&filename=..%5C..%5Cevil.wav",
+        content=b"nope",
+    )
+    assert traversal_win.status_code == 400
+
+
+def _parse_sse_events(raw_text: str) -> list[dict]:
+    events: list[dict] = []
+    for block in raw_text.split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+    return events
+
+
+def test_render_sse_and_video_endpoint(tmp_path, monkeypatch):
+    out_mp4 = tmp_path / "rendered_demo.mp4"
+    seen_cfg = {}
+
+    def fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        seen_cfg["cfg"] = cfg
+        if progress_cb:
+            progress_cb(
+                ProgressEvent(
+                    stage="slice",
+                    message="Sliced 1/2",
+                    current=1,
+                    total=2,
+                    chapter_id="ch01",
+                    elapsed_s=0.5,
+                )
+            )
+            progress_cb(
+                ProgressEvent(
+                    stage="render",
+                    message="Rendered 2/2",
+                    current=2,
+                    total=2,
+                    chapter_id="ch01",
+                    elapsed_s=1.0,
+                    eta_s=0.0,
+                )
+            )
+        out_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42FAKEVIDEO")
+        return out_mp4
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", fake_pipeline)
+    client = TestClient(create_app())
+
+    res = client.post(
+        "/api/render",
+        json={
+            "source": str(tmp_path),
+            "mode": "cinematic",
+            "fast": True,
+            "captions": True,
+            "karaoke": False,
+            "pronunciations": {"Sung Jin-Woo": "Sung Jin Woo"},
+        },
+    )
+    assert res.status_code == 202
+    job_id = res.json()["job_id"]
+
+    with client.stream("GET", f"/api/jobs/{job_id}/events") as stream:
+        assert stream.status_code == 200
+        assert "text/event-stream" in stream.headers["content-type"]
+        raw = "".join(stream.iter_text())
+
+    events = _parse_sse_events(raw)
+    assert any(e["stage"] == "slice" and e["current"] == 1 and e["eta_s"] is not None for e in events)
+    assert events[-1]["status"] == "done"
+    assert events[-1]["output_path"] == str(out_mp4)
+
+    # Pronunciations editor wrote a valid JSON file passed to RenderConfig
+    pron_path = seen_cfg["cfg"].pronunciations_path
+    assert pron_path is not None
+    assert json.loads(Path(pron_path).read_text(encoding="utf-8")) == {"Sung Jin-Woo": "Sung Jin Woo"}
+
+    vid = client.get(f"/api/jobs/{job_id}/video")
+    assert vid.status_code == 200
+    assert vid.headers["content-type"].startswith("video/mp4")
+    assert vid.content.endswith(b"FAKEVIDEO")
+
+    assert client.get("/api/jobs/nonexistent/video").status_code == 404
+    assert client.get("/api/jobs/nonexistent/events").status_code == 404
+
+
+def test_cancel_running_job(tmp_path, monkeypatch):
+    started = threading.Event()
+
+    def slow_pipeline(cfg, progress_cb=None, cancel_event=None):
+        started.set()
+        for _ in range(100):
+            if cancel_event is not None and cancel_event.is_set():
+                raise PipelineCancelledError("Render cancelled by user.")
+            time.sleep(0.02)
+        return tmp_path / "never.mp4"
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", slow_pipeline)
+    client = TestClient(create_app())
+
+    res = client.post("/api/render", json={"source": str(tmp_path)})
+    assert res.status_code == 202
+    job_id = res.json()["job_id"]
+    assert started.wait(timeout=3.0)
+
+    cancel = client.post(f"/api/jobs/{job_id}/cancel")
+    assert cancel.status_code == 200
+
+    with client.stream("GET", f"/api/jobs/{job_id}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+
+    assert events[-1]["status"] == "cancelled"
+    assert client.post("/api/jobs/missing/cancel").status_code == 404
+
+
+def test_open_folder_security_and_behavior(tmp_path, monkeypatch):
+    opened: list[Path] = []
+    monkeypatch.setattr("manhwa_recap.ui.server._open_directory", lambda p: opened.append(p))
+    out_file = tmp_path / "out.mp4"
+    out_file.write_bytes(b"mp4")
+
+    client = TestClient(create_app())
+
+    # Valid path (file opens its parent directory)
+    ok = client.post("/api/open-folder", json={"path": str(out_file)})
+    assert ok.status_code == 200
+    assert opened == [tmp_path.resolve()]
+
+    # Path traversal rejected
+    bad = client.post("/api/open-folder", json={"path": str(tmp_path) + "/../secret"})
+    assert bad.status_code == 400
+
+    # Non-existent path returns 404
+    missing = client.post("/api/open-folder", json={"path": str(tmp_path / "does_not_exist")})
+    assert missing.status_code == 404
+
+
+def test_launch_ui_enforces_loopback_only(monkeypatch):
+    called = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, host, port, **kw: called.update(host=host, port=port))
+
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        launch_ui(host="0.0.0.0", port=8765, open_browser=False)
+
+    launch_ui(host="127.0.0.1", port=9001, open_browser=False)
+    assert called == {"host": "127.0.0.1", "port": 9001}
+
+
+def test_launch_app_bat_exists():
+    bat = Path(__file__).resolve().parents[1] / "launch_app.bat"
+    assert bat.is_file()
+    content = bat.read_text(encoding="utf-8")
+    assert "manhwa-recap ui" in content

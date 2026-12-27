@@ -1,0 +1,1936 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Manhwa Recap Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0f1115;
+      --bg-surface: #161920;
+      --bg-control: #1c2029;
+      --bg-control-hover: #242936;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-primary: #eef0f4;
+      --text-secondary: #a1a9b8;
+      --text-muted: #848ea1;
+      --accent: #f08c42;
+      --accent-hover: #f79d58;
+      --accent-soft: rgba(240, 140, 66, 0.14);
+      --accent-ink: #170e07;
+      --ok: #38b780;
+      --ok-soft: rgba(56, 183, 128, 0.14);
+      --danger: #ef6461;
+      --danger-soft: rgba(239, 100, 97, 0.14);
+      --warn: #e5a93c;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+      --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "Cascadia Code", "SFMono-Regular", ui-monospace, Consolas, monospace;
+      --scrollbar-track: #12151b;
+      --scrollbar-thumb: #4b5466;
+      accent-color: var(--accent);
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    @supports not (scrollbar-color: auto) {
+      * {
+        scrollbar-width: auto;
+      }
+      ::-webkit-scrollbar {
+        width: 12px;
+        height: 12px;
+      }
+      ::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border: 3px solid var(--scrollbar-track);
+        border-radius: 6px;
+      }
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    ::selection {
+      background: rgba(240, 140, 66, 0.32);
+      color: var(--text-primary);
+    }
+
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-underline-offset: 3px;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Top app bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 24px;
+      background: rgba(15, 17, 21, 0.92);
+      border-bottom: 1px solid var(--border-subtle);
+      backdrop-filter: blur(10px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(240, 140, 66, 0.3);
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .engine-state {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .state-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--text-muted);
+      transition: background-color 200ms var(--ease-out);
+    }
+
+    .state-dot[data-state="running"] {
+      background: var(--accent);
+    }
+
+    .state-dot[data-state="done"] {
+      background: var(--ok);
+    }
+
+    .state-dot[data-state="error"] {
+      background: var(--danger);
+    }
+
+    /* Main workspace layout */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(320px, 0.88fr);
+      gap: 28px;
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 24px 24px 40px;
+      align-items: start;
+    }
+
+    .controls-col {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .section {
+      padding: 20px 0;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .section:first-child {
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+    }
+
+    .section-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .field.span-2 {
+      grid-column: span 2;
+    }
+
+    label.field-label,
+    .field-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    input[type="text"],
+    input[type="password"],
+    select,
+    textarea {
+      width: 100%;
+      min-height: 36px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-control);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      caret-color: var(--accent);
+      transition-property: background-color, border-color;
+      transition-duration: 150ms;
+      transition-timing-function: var(--ease-out);
+    }
+
+    input.mono,
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .input-row > input[type="text"] {
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* Segmented toggle controls */
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .seg-option {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 32px;
+      padding: 5px 10px;
+      border-radius: 4px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+      text-align: center;
+      transition-property: background-color, color, transform;
+      transition-duration: 150ms;
+      transition-timing-function: var(--ease-out);
+    }
+
+    .seg-option input[type="radio"] {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      pointer-events: none;
+    }
+
+    .seg-option:has(:checked) {
+      background: var(--bg-control-hover);
+      color: var(--text-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+
+    .seg-option:has(:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    .seg-option:active {
+      transform: scale(0.97);
+    }
+
+    /* Checkbox row */
+    .toggle-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 12px;
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-primary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .check-label input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    /* Buttons */
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 36px;
+      padding: 0 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-control);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+      transition-property: transform, background-color, border-color, color, opacity;
+      transition-duration: 150ms;
+      transition-timing-function: var(--ease-out);
+    }
+
+    button:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    button:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: var(--accent-ink);
+      font-weight: 650;
+      min-height: 40px;
+      padding: 0 20px;
+    }
+
+    button.ghost {
+      background: transparent;
+      border-color: var(--border-subtle);
+      color: var(--text-secondary);
+    }
+
+    button.danger {
+      background: var(--danger-soft);
+      border-color: rgba(239, 100, 97, 0.3);
+      color: #f69593;
+    }
+
+    button.compact {
+      min-height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+
+    button svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+
+    /* Hover gated strictly for fine pointers */
+    @media (hover: hover) and (pointer: fine) {
+      button:hover:not(:disabled) {
+        background: var(--bg-control-hover);
+        border-color: var(--border-strong);
+      }
+      button.primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: transparent;
+      }
+      button.ghost:hover:not(:disabled) {
+        background: var(--bg-control);
+        color: var(--text-primary);
+      }
+      button.danger:hover:not(:disabled) {
+        background: rgba(239, 100, 97, 0.24);
+        border-color: rgba(239, 100, 97, 0.48);
+      }
+      input[type="text"]:hover,
+      input[type="password"]:hover,
+      select:hover {
+        border-color: var(--border-strong);
+      }
+      .seg-option:hover:not(:has(:checked)) {
+        color: var(--text-primary);
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .dropzone:hover {
+        border-color: var(--border-strong);
+        background: #1a1e27;
+      }
+    }
+
+    /* Drag-and-drop upload zone */
+    .dropzone {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      border: 1px dashed var(--border-strong);
+      background: var(--bg-surface);
+      cursor: pointer;
+      transition-property: background-color, border-color, transform;
+      transition-duration: 160ms;
+      transition-timing-function: var(--ease-out);
+    }
+
+    .dropzone[data-dragover="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dropzone:active {
+      transform: scale(0.99);
+    }
+
+    .dropzone-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .dropzone-icon {
+      color: var(--accent);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .dropzone-copy {
+      min-width: 0;
+    }
+
+    .dropzone-title {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text-primary);
+    }
+
+    .dropzone-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--ok-soft);
+      color: #7ee0b4;
+      font-size: 12px;
+      font-family: var(--font-mono);
+      max-width: 100%;
+    }
+
+    .file-pill span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sr-only-input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Collapsible details (pronunciation dict, advanced output) */
+    details.disclosure {
+      margin-top: 12px;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 10px;
+    }
+
+    details.disclosure summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      list-style: none;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--text-secondary);
+      padding: 4px 0;
+      user-select: none;
+      transition: color 150ms var(--ease-out);
+    }
+
+    details.disclosure summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.disclosure summary::after {
+      content: "+";
+      font-family: var(--font-mono);
+      font-size: 14px;
+      color: var(--text-muted);
+    }
+
+    details.disclosure[open] summary::after {
+      content: "−";
+    }
+
+    .dict-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .dict-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* Primary action row */
+    .render-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .render-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Right column: Preview monitor + progress */
+    .monitor-col {
+      position: sticky;
+      top: 76px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .monitor-frame {
+      position: relative;
+      width: 100%;
+      max-width: 340px;
+      aspect-ratio: 9 / 16;
+      margin: 0 auto;
+      border-radius: var(--radius-lg);
+      background: #0a0c10;
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    .monitor-frame video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+      display: block;
+    }
+
+    .monitor-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 24px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .monitor-empty svg {
+      width: 32px;
+      height: 32px;
+      opacity: 0.6;
+    }
+
+    .monitor-empty strong {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text-secondary);
+    }
+
+    .monitor-empty span {
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+
+    /* Progress panel */
+    .progress-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .progress-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .progress-stage {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      text-transform: capitalize;
+    }
+
+    .progress-numbers {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Accessible styled native <progress> */
+    progress#render-progress {
+      appearance: none;
+      border: 0 solid;
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: #232834;
+      overflow: clip;
+      container-type: inline-size;
+      --progress-bar-fill: var(--accent);
+      --progress-bar-radius: 999px;
+      --progress-bar-indeterminate-size: 28%;
+      --progress-bar-indeterminate-animation-duration: 1.4s;
+    }
+
+    progress#render-progress[data-status="done"] {
+      --progress-bar-fill: var(--ok);
+    }
+
+    progress#render-progress[data-status="error"] {
+      --progress-bar-fill: var(--danger);
+    }
+
+    progress#render-progress::-webkit-progress-bar {
+      background: transparent;
+    }
+
+    progress#render-progress::-webkit-progress-value {
+      background: var(--progress-bar-fill);
+      border-radius: var(--progress-bar-radius);
+      transition: inline-size 250ms var(--ease-out);
+      animation: var(--progress-bar-animation, revert-rule);
+    }
+
+    progress#render-progress::-moz-progress-bar {
+      background: var(--progress-bar-fill);
+      border-radius: var(--progress-bar-radius);
+      transition: inline-size 250ms var(--ease-out);
+      animation: var(--progress-bar-animation, revert-rule);
+    }
+
+    progress#render-progress:indeterminate {
+      --progress-bar-animation: progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+    }
+
+    @keyframes progress-indeterminate {
+      from,
+      to {
+        inline-size: var(--progress-bar-indeterminate-size);
+        margin-right: auto;
+      }
+      from {
+        translate: -100%;
+      }
+      to {
+        translate: 100cqi;
+      }
+    }
+
+    .progress-status {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      min-height: 18px;
+      word-break: break-word;
+    }
+
+    .progress-status[data-tone="error"] {
+      color: #f69593;
+    }
+
+    .progress-status[data-tone="done"] {
+      color: #7ee0b4;
+    }
+
+    .progress-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Script export note */
+    .inline-note {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .inline-note[data-tone="error"] {
+      color: #f69593;
+    }
+
+    .inline-note[data-tone="ok"] {
+      color: #7ee0b4;
+    }
+
+    /* Native <dialog> settings drawer */
+    dialog#settings-dialog {
+      margin: 0 0 0 auto;
+      padding: 0;
+      width: min(420px, 100vw);
+      max-width: 100vw;
+      height: 100dvh;
+      max-height: 100dvh;
+      border: 0;
+      border-left: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      box-shadow: -20px 0 60px rgba(0, 0, 0, 0.55);
+      opacity: 0;
+      transition-property: opacity, transform, display, overlay;
+      transition-duration: 240ms;
+      transition-timing-function: var(--ease-drawer);
+      transition-behavior: allow-discrete;
+    }
+
+    dialog#settings-dialog:modal {
+      overscroll-behavior: contain;
+    }
+
+    dialog#settings-dialog::backdrop {
+      background: rgba(5, 7, 10, 0);
+      backdrop-filter: blur(2px);
+      overflow: hidden;
+      overscroll-behavior: contain;
+      transition-property: background-color, display, overlay;
+      transition-duration: 220ms;
+      transition-timing-function: var(--ease-out);
+      transition-behavior: allow-discrete;
+    }
+
+    dialog#settings-dialog[open]:where(:not([data-closing])) {
+      display: flex;
+      flex-direction: column;
+      opacity: 1;
+    }
+
+    dialog#settings-dialog[open]:where(:not([data-closing]))::backdrop {
+      background: rgba(5, 7, 10, 0.62);
+    }
+
+    @starting-style {
+      dialog#settings-dialog[open]:where(:not([data-closing])) {
+        opacity: 0;
+      }
+      dialog#settings-dialog[open]:where(:not([data-closing]))::backdrop {
+        background: rgba(5, 7, 10, 0);
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      dialog#settings-dialog {
+        transform: translateX(100%);
+      }
+      dialog#settings-dialog[open]:where(:not([data-closing])) {
+        transform: translateX(0);
+      }
+      @starting-style {
+        dialog#settings-dialog[open]:where(:not([data-closing])) {
+          transform: translateX(100%);
+        }
+      }
+    }
+
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .drawer-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .drawer-note {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .key-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .key-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .key-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-control);
+      color: var(--text-muted);
+    }
+
+    .key-badge[data-configured="true"] {
+      background: var(--ok-soft);
+      color: #7ee0b4;
+    }
+
+    .drawer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 14px 20px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    /* Hidden utility */
+    [hidden] {
+      display: none !important;
+    }
+
+    @media (max-width: 920px) {
+      .workspace {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 18px 16px 36px;
+      }
+      .monitor-col {
+        position: static;
+      }
+      .monitor-frame {
+        max-width: 280px;
+      }
+      .field-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .field.span-2 {
+        grid-column: span 1;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        transition-duration: 100ms !important;
+      }
+      progress#render-progress {
+        --progress-bar-indeterminate-animation-duration: 10s;
+      }
+      dialog#settings-dialog {
+        transform: none !important;
+      }
+      button:active:not(:disabled),
+      .seg-option:active,
+      .dropzone:active {
+        transform: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="2.5" width="12" height="19" rx="2.5"/>
+          <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
+        </svg>
+      </div>
+      <h1>Manhwa Recap Studio</h1>
+    </div>
+    <div class="topbar-actions">
+      <div class="engine-state" role="status" aria-live="polite">
+        <span class="state-dot" id="topbar-dot" data-state="idle"></span>
+        <span id="topbar-status">Ready</span>
+      </div>
+      <button type="button" id="open-settings-btn" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7.5" cy="15.5" r="4.5"/>
+          <path d="M10.7 12.3L21 2"/>
+          <path d="M18 5l3 3"/>
+          <path d="M15 8l2 2"/>
+        </svg>
+        API Keys
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <form id="render-form" class="controls-col" autocomplete="off">
+      <!-- Source -->
+      <section class="section" aria-labelledby="sec-source">
+        <div class="section-head">
+          <h2 id="sec-source">Source</h2>
+          <span class="section-hint">Folder, series, archive, or OPDS</span>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="source-type">Source provider</label>
+            <select id="source-type" name="source_id">
+              <option value="">Auto-detect</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="source-archive-btn">Import archive</label>
+            <button type="button" id="source-archive-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4"/>
+                <path d="M7.5 8.5L12 4l4.5 4.5"/>
+                <path d="M4 16v2.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V16"/>
+              </svg>
+              Upload .cbz / .zip
+            </button>
+            <input type="file" id="source-archive-input" class="sr-only-input" accept=".cbz,.zip">
+          </div>
+          <div class="field span-2">
+            <label class="field-label" for="source-uri">Chapter folder, series directory, or OPDS URI</label>
+            <input
+              type="text"
+              id="source-uri"
+              name="source"
+              class="mono"
+              placeholder="C:\Manhwa\SoloLeveling\ch01  or  opds://..."
+              required
+            >
+            <div id="archive-status" class="inline-note" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Render settings -->
+      <section class="section" aria-labelledby="sec-render">
+        <div class="section-head">
+          <h2 id="sec-render">Render</h2>
+          <span class="section-hint">Strictly 9:16 vertical MP4</span>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <span class="field-label">Mode</span>
+            <div class="segmented" role="radiogroup" aria-label="Render mode">
+              <label class="seg-option">
+                <input type="radio" name="mode" value="recap" checked>
+                Recap — Fast 1-Hour
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="mode" value="cinematic">
+                Cinematic 2.5D
+              </label>
+            </div>
+          </div>
+          <div class="field">
+            <span class="field-label">Quality</span>
+            <div class="segmented" role="radiogroup" aria-label="Resolution quality">
+              <label class="seg-option">
+                <input type="radio" name="quality" value="hq" checked>
+                1080×1920
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="quality" value="fast">
+                720×1280 Fast
+              </label>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="encoder-select">Encoder</label>
+            <select id="encoder-select" name="encoder">
+              <option value="auto">Auto (QSV / x264)</option>
+              <option value="qsv">Intel QSV Hardware</option>
+              <option value="x264">CPU x264</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="output-path">Output MP4 path (optional)</label>
+            <input type="text" id="output-path" name="output" class="mono" placeholder="Auto next to source">
+          </div>
+        </div>
+        <div class="toggle-row">
+          <label class="check-label">
+            <input type="checkbox" id="opt-captions" checked>
+            Burn captions + .srt
+          </label>
+          <label class="check-label">
+            <input type="checkbox" id="opt-karaoke" checked>
+            Active-word highlight
+          </label>
+          <label class="check-label">
+            <input type="checkbox" id="opt-resume">
+            Resume checkpoints
+          </label>
+        </div>
+      </section>
+
+      <!-- Script & Voiceover -->
+      <section class="section" aria-labelledby="sec-audio">
+        <div class="section-head">
+          <h2 id="sec-audio">Script &amp; Voiceover</h2>
+          <span class="section-hint">Gemini script, TTS, or BYO audio</span>
+        </div>
+        <div class="field-grid">
+          <div class="field span-2">
+            <span class="field-label">Script source</span>
+            <div class="segmented" role="radiogroup" aria-label="Script source">
+              <label class="seg-option">
+                <input type="radio" name="script_mode" value="gemini" checked>
+                Auto-generate via Gemini
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="script_mode" value="upload">
+                Upload beats.json
+              </label>
+            </div>
+          </div>
+
+          <div class="field span-2" id="script-upload-wrap" hidden>
+            <div class="input-row">
+              <button type="button" id="script-upload-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 3v4a1 1 0 001 1h4"/>
+                  <path d="M5 12V5a2 2 0 012-2h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2v-1"/>
+                </svg>
+                Choose beats.json
+              </button>
+              <input type="file" id="script-file-input" class="sr-only-input" accept=".json">
+              <span id="script-file-label" class="inline-note mono" style="margin:0;">No file selected</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="tts-provider">TTS provider</label>
+            <select id="tts-provider" name="tts_provider">
+              <option value="edge">Edge TTS (Free)</option>
+              <option value="elevenlabs">ElevenLabs</option>
+              <option value="fish">Fish Audio</option>
+              <option value="kokoro">Kokoro (Local ONNX)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="tts-voice">Voice</label>
+            <select id="tts-voice" name="tts_voice">
+              <option value="">Loading voices…</option>
+            </select>
+          </div>
+
+          <div class="field span-2">
+            <span class="field-label">Bring-your-own voiceover (MP3 / WAV) — overrides TTS</span>
+            <div class="dropzone" id="byo-dropzone" role="button" tabindex="0" aria-label="Upload voiceover MP3 or WAV">
+              <div class="dropzone-main">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3v12"/>
+                    <path d="M7.5 10.5L12 15l4.5-4.5"/>
+                    <path d="M5 19h14"/>
+                  </svg>
+                </div>
+                <div class="dropzone-copy">
+                  <div class="dropzone-title" id="byo-title">Drop narration MP3 or WAV here</div>
+                  <div class="dropzone-sub" id="byo-sub">Aligned automatically to your beat sheet</div>
+                </div>
+              </div>
+              <button type="button" class="compact ghost" id="byo-clear-btn" hidden>Remove</button>
+              <input type="file" id="byo-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a">
+            </div>
+          </div>
+
+          <div class="field span-2">
+            <label class="field-label" for="bgm-btn">Background music (optional)</label>
+            <div class="input-row">
+              <button type="button" id="bgm-btn">Choose BGM track</button>
+              <input type="file" id="bgm-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a">
+              <span id="bgm-label" class="inline-note mono" style="margin:0;">Auto ambient bed</span>
+              <button type="button" class="compact ghost" id="bgm-clear-btn" hidden>Clear</button>
+            </div>
+          </div>
+        </div>
+
+        <details class="disclosure" id="pron-details">
+          <summary>Pronunciation dictionary</summary>
+          <p class="inline-note">Maps displayed manhwa names to spoken phonetics for TTS without altering captions.</p>
+          <div class="dict-rows" id="pron-rows"></div>
+          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="compact" id="add-pron-btn">Add term</button>
+            <button type="button" class="compact ghost" id="export-script-hint-btn">Export script.txt tip</button>
+          </div>
+          <div id="script-tip-note" class="inline-note" hidden>
+            Every render automatically writes <span class="mono">script.txt</span> and <span class="mono">beats.json</span> inside the chapter's <span class="mono">director/</span> work folder.
+          </div>
+        </details>
+      </section>
+
+      <div class="render-bar">
+        <span class="render-meta" id="preset-summary">Recap · 1080×1920 · Auto</span>
+        <button type="submit" class="primary" id="render-btn">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.5v13l10.5-6.5z"/>
+          </svg>
+          Render Video
+        </button>
+      </div>
+    </form>
+
+    <!-- Right column: Preview monitor + live SSE progress -->
+    <aside class="monitor-col" aria-label="Render preview and progress">
+      <div class="monitor-frame" id="monitor-frame">
+        <div class="monitor-empty" id="monitor-empty">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="2.5" width="12" height="19" rx="2"/>
+            <path d="M9.5 12h5"/>
+            <path d="M12 9.5v5"/>
+          </svg>
+          <strong>Preview monitor</strong>
+          <span>9:16 vertical output</span>
+        </div>
+        <video id="preview-video" controls playsinline preload="metadata" hidden></video>
+      </div>
+
+      <section class="progress-panel" aria-label="Render progress">
+        <div class="progress-top">
+          <span class="progress-stage" id="prog-stage">Idle</span>
+          <span class="progress-numbers" id="prog-count">—</span>
+        </div>
+        <progress id="render-progress" value="0" max="100" aria-label="Render completion"></progress>
+        <p class="progress-status" id="prog-message" role="status" aria-live="polite">
+          Select a chapter source and click Render Video to begin.
+        </p>
+        <div class="progress-footer">
+          <span id="prog-time">Elapsed 0:00 · ETA —</span>
+          <div class="progress-actions">
+            <button type="button" class="compact danger" id="cancel-btn" hidden>Cancel</button>
+            <button type="button" class="compact" id="open-folder-btn" hidden>Open Output Folder</button>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Native <dialog> Settings drawer -->
+  <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="drawer-head">
+      <h2 id="settings-title">API Keys</h2>
+      <button type="button" class="compact ghost" id="close-settings-btn" aria-label="Close API Keys drawer">Close</button>
+    </div>
+    <form id="settings-form" class="drawer-body" autocomplete="off">
+      <p class="drawer-note">
+        Keys are saved locally to your <span class="mono">.env</span> file. This panel only displays masked suffixes and never returns plaintext secrets.
+      </p>
+
+      <div class="key-field">
+        <div class="key-head">
+          <label class="field-label" for="key-gemini">GEMINI_API_KEY</label>
+          <span class="key-badge" id="badge-GEMINI_API_KEY" data-configured="false">Not set</span>
+        </div>
+        <div class="input-row">
+          <input type="password" id="key-gemini" data-env-key="GEMINI_API_KEY" placeholder="Enter new key to update" autocomplete="new-password">
+          <button type="button" class="compact ghost" data-clear-key="GEMINI_API_KEY">Clear</button>
+        </div>
+      </div>
+
+      <div class="key-field">
+        <div class="key-head">
+          <label class="field-label" for="key-elevenlabs">ELEVENLABS_API_KEY</label>
+          <span class="key-badge" id="badge-ELEVENLABS_API_KEY" data-configured="false">Not set</span>
+        </div>
+        <div class="input-row">
+          <input type="password" id="key-elevenlabs" data-env-key="ELEVENLABS_API_KEY" placeholder="Enter new key to update" autocomplete="new-password">
+          <button type="button" class="compact ghost" data-clear-key="ELEVENLABS_API_KEY">Clear</button>
+        </div>
+      </div>
+
+      <div class="key-field">
+        <div class="key-head">
+          <label class="field-label" for="key-fish">FISH_API_KEY</label>
+          <span class="key-badge" id="badge-FISH_API_KEY" data-configured="false">Not set</span>
+        </div>
+        <div class="input-row">
+          <input type="password" id="key-fish" data-env-key="FISH_API_KEY" placeholder="Enter new key to update" autocomplete="new-password">
+          <button type="button" class="compact ghost" data-clear-key="FISH_API_KEY">Clear</button>
+        </div>
+      </div>
+
+      <p id="settings-feedback" class="inline-note" hidden></p>
+    </form>
+    <div class="drawer-foot">
+      <button type="button" class="ghost" id="cancel-settings-btn">Cancel</button>
+      <button type="submit" form="settings-form" class="primary" id="save-settings-btn">Save Keys</button>
+    </div>
+  </dialog>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const state = {
+        activeJobId: null,
+        eventSource: null,
+        lastOutputPath: null,
+        uploadedScriptPath: null,
+        uploadedAudioPath: null,
+        uploadedBgmPath: null,
+      };
+
+      const el = (id) => document.getElementById(id);
+
+      const settingsDialog = el("settings-dialog");
+      const progressBar = el("render-progress");
+      const topbarDot = el("topbar-dot");
+      const topbarStatus = el("topbar-status");
+      const progStage = el("prog-stage");
+      const progCount = el("prog-count");
+      const progMessage = el("prog-message");
+      const progTime = el("prog-time");
+      const cancelBtn = el("cancel-btn");
+      const openFolderBtn = el("open-folder-btn");
+      const renderBtn = el("render-btn");
+      const monitorEmpty = el("monitor-empty");
+      const previewVideo = el("preview-video");
+
+      function formatDuration(sec) {
+        if (sec == null || !Number.isFinite(sec) || sec < 0) return "—";
+        const s = Math.floor(sec);
+        const m = Math.floor(s / 60);
+        const rem = s % 60;
+        if (m >= 60) {
+          const h = Math.floor(m / 60);
+          return `${h}:${String(m % 60).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+        }
+        return `${m}:${String(rem).padStart(2, "0")}`;
+      }
+
+      function setTopbarState(kind, label) {
+        topbarDot.dataset.state = kind;
+        topbarStatus.textContent = label;
+      }
+
+      function updatePresetSummary() {
+        const mode = document.querySelector('input[name="mode"]:checked')?.value === "cinematic"
+          ? "Cinematic 2.5D"
+          : "Recap";
+        const res = document.querySelector('input[name="quality"]:checked')?.value === "fast"
+          ? "720×1280"
+          : "1080×1920";
+        const encMap = { auto: "Auto", qsv: "QSV", x264: "x264" };
+        const enc = encMap[el("encoder-select").value] || "Auto";
+        el("preset-summary").textContent = `${mode} · ${res} · ${enc}`;
+      }
+
+      // Top-layer dialog close fallback for browsers without overlay/discrete display transition
+      let supportsDisplayTransition;
+      function canTransitionDisplay() {
+        if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+        if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
+          return false;
+        }
+        const probe = document.createElement("div");
+        probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+        document.body.appendChild(probe);
+        getComputedStyle(probe).display;
+        probe.style.display = "none";
+        supportsDisplayTransition = getComputedStyle(probe).display === "block";
+        probe.remove();
+        return supportsDisplayTransition;
+      }
+
+      async function closeSettingsDialog() {
+        if (!settingsDialog.open) return;
+        const supportsNativeExit = window.CSS?.supports?.("overlay", "auto") && canTransitionDisplay();
+        if (!supportsNativeExit) {
+          settingsDialog.setAttribute("data-closing", "");
+          const anims = settingsDialog.getAnimations({ subtree: true });
+          if (anims.length > 0) {
+            await Promise.race([
+              Promise.allSettled(anims.map((a) => a.finished)),
+              new Promise((r) => setTimeout(r, 400)),
+            ]);
+          }
+          if (!settingsDialog.hasAttribute("data-closing")) return;
+          settingsDialog.removeAttribute("data-closing");
+        }
+        settingsDialog.close();
+      }
+
+      // Fallback light-dismiss for browsers without <dialog closedby="any">
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        const isOutside = (e, dlg) => {
+          const r = dlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        settingsDialog.addEventListener("pointerdown", (e) => {
+          pressedOutside = isOutside(e, settingsDialog);
+        });
+        settingsDialog.addEventListener("pointerup", (e) => {
+          if (pressedOutside && isOutside(e, settingsDialog)) closeSettingsDialog();
+        });
+      }
+
+      settingsDialog.addEventListener("cancel", (e) => {
+        e.preventDefault();
+        closeSettingsDialog();
+      });
+
+      el("open-settings-btn").addEventListener("click", async () => {
+        el("settings-feedback").hidden = true;
+        settingsDialog.showModal();
+        await loadSettings();
+      });
+      el("close-settings-btn").addEventListener("click", closeSettingsDialog);
+      el("cancel-settings-btn").addEventListener("click", closeSettingsDialog);
+
+      async function loadSources() {
+        try {
+          const res = await fetch("/api/sources");
+          if (!res.ok) return;
+          const data = await res.json();
+          const select = el("source-type");
+          for (const src of data.sources || []) {
+            const opt = document.createElement("option");
+            opt.value = src.id;
+            opt.textContent = src.label;
+            select.appendChild(opt);
+          }
+        } catch {
+          // Non-fatal: Auto-detect remains available.
+        }
+      }
+
+      async function loadVoices(provider) {
+        const select = el("tts-voice");
+        select.innerHTML = "";
+        const loading = document.createElement("option");
+        loading.value = "";
+        loading.textContent = "Loading voices…";
+        select.appendChild(loading);
+        try {
+          const res = await fetch(`/api/voices/${encodeURIComponent(provider)}`);
+          if (!res.ok) throw new Error("Failed");
+          const data = await res.json();
+          select.innerHTML = "";
+          const def = document.createElement("option");
+          def.value = "";
+          def.textContent = "Provider default";
+          select.appendChild(def);
+          for (const v of data.voices || []) {
+            const opt = document.createElement("option");
+            opt.value = v;
+            opt.textContent = v;
+            select.appendChild(opt);
+          }
+        } catch {
+          select.innerHTML = "";
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "Provider default";
+          select.appendChild(opt);
+        }
+      }
+
+      function renderSettingsBadges(settings) {
+        for (const key of ["GEMINI_API_KEY", "ELEVENLABS_API_KEY", "FISH_API_KEY"]) {
+          const badge = el(`badge-${key}`);
+          if (!badge) continue;
+          const info = settings[key] || { configured: false, masked: "" };
+          badge.dataset.configured = info.configured ? "true" : "false";
+          badge.textContent = info.configured ? `Saved · ${info.masked}` : "Not set";
+        }
+      }
+
+      async function loadSettings() {
+        try {
+          const res = await fetch("/api/settings");
+          if (!res.ok) return;
+          renderSettingsBadges(await res.json());
+        } catch {
+          // Ignore transient read failure
+        }
+      }
+
+      el("settings-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const updates = {};
+        for (const input of document.querySelectorAll("[data-env-key]")) {
+          const val = input.value.trim();
+          if (val) updates[input.dataset.envKey] = val;
+        }
+        const fb = el("settings-feedback");
+        if (Object.keys(updates).length === 0) {
+          fb.textContent = "Enter a new key value to update, or press Clear to remove one.";
+          fb.dataset.tone = "";
+          fb.hidden = false;
+          return;
+        }
+        try {
+          const res = await fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(updates),
+          });
+          if (!res.ok) throw new Error("Failed to save keys.");
+          renderSettingsBadges(await res.json());
+          for (const input of document.querySelectorAll("[data-env-key]")) input.value = "";
+          fb.textContent = "Saved securely to local .env.";
+          fb.dataset.tone = "ok";
+          fb.hidden = false;
+        } catch (err) {
+          fb.textContent = err.message || "Could not save keys.";
+          fb.dataset.tone = "error";
+          fb.hidden = false;
+        }
+      });
+
+      for (const btn of document.querySelectorAll("[data-clear-key]")) {
+        btn.addEventListener("click", async () => {
+          const key = btn.dataset.clearKey;
+          const fb = el("settings-feedback");
+          try {
+            const res = await fetch("/api/settings", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ [key]: "" }),
+            });
+            if (!res.ok) throw new Error("Failed to clear key.");
+            renderSettingsBadges(await res.json());
+            fb.textContent = `${key} cleared.`;
+            fb.dataset.tone = "ok";
+            fb.hidden = false;
+          } catch (err) {
+            fb.textContent = err.message || "Could not clear key.";
+            fb.dataset.tone = "error";
+            fb.hidden = false;
+          }
+        });
+      }
+
+      async function uploadFile(file, kind) {
+        const formData = new FormData();
+        formData.append("kind", kind);
+        formData.append("file", file, file.name);
+        const res = await fetch(`/api/upload?kind=${encodeURIComponent(kind)}`, {
+          method: "POST",
+          body: formData,
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.detail || `Upload failed (${res.status})`);
+        }
+        return body;
+      }
+
+      // Archive upload button
+      el("source-archive-btn").addEventListener("click", () => el("source-archive-input").click());
+      el("source-archive-input").addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const note = el("archive-status");
+        note.hidden = false;
+        note.dataset.tone = "";
+        note.textContent = `Uploading ${file.name}…`;
+        try {
+          const out = await uploadFile(file, "archive");
+          el("source-uri").value = out.path;
+          el("source-type").value = "archive";
+          note.dataset.tone = "ok";
+          note.textContent = `Loaded archive: ${out.filename}`;
+        } catch (err) {
+          note.dataset.tone = "error";
+          note.textContent = err.message;
+        }
+        e.target.value = "";
+      });
+
+      // Script mode toggle & upload
+      for (const radio of document.querySelectorAll('input[name="script_mode"]')) {
+        radio.addEventListener("change", () => {
+          const isUpload = radio.value === "upload" && radio.checked;
+          el("script-upload-wrap").hidden = !isUpload;
+        });
+      }
+      el("script-upload-btn").addEventListener("click", () => el("script-file-input").click());
+      el("script-file-input").addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const lbl = el("script-file-label");
+        lbl.textContent = `Uploading ${file.name}…`;
+        try {
+          const out = await uploadFile(file, "script");
+          state.uploadedScriptPath = out.path;
+          lbl.textContent = out.filename;
+          lbl.dataset.tone = "ok";
+        } catch (err) {
+          state.uploadedScriptPath = null;
+          lbl.textContent = err.message;
+          lbl.dataset.tone = "error";
+        }
+        e.target.value = "";
+      });
+
+      // BYO voiceover drag & drop
+      const dropzone = el("byo-dropzone");
+      const byoInput = el("byo-file-input");
+      const byoTitle = el("byo-title");
+      const byoSub = el("byo-sub");
+      const byoClear = el("byo-clear-btn");
+
+      async function handleByoFile(file) {
+        if (!file) return;
+        byoTitle.textContent = `Uploading ${file.name}…`;
+        byoSub.textContent = "Validating audio file";
+        try {
+          const out = await uploadFile(file, "audio");
+          state.uploadedAudioPath = out.path;
+          byoTitle.textContent = out.filename;
+          byoSub.textContent = "Ready — will align with faster-whisper";
+          byoClear.hidden = false;
+        } catch (err) {
+          state.uploadedAudioPath = null;
+          byoTitle.textContent = "Upload failed";
+          byoSub.textContent = err.message;
+          byoClear.hidden = true;
+        }
+      }
+
+      dropzone.addEventListener("click", (e) => {
+        if (e.target === byoClear) return;
+        byoInput.click();
+      });
+      dropzone.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          byoInput.click();
+        }
+      });
+      dropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.dataset.dragover = "true";
+      });
+      dropzone.addEventListener("dragleave", () => {
+        delete dropzone.dataset.dragover;
+      });
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        delete dropzone.dataset.dragover;
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handleByoFile(file);
+      });
+      byoInput.addEventListener("change", (e) => {
+        const file = e.target.files?.[0];
+        if (file) handleByoFile(file);
+        e.target.value = "";
+      });
+      byoClear.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.uploadedAudioPath = null;
+        byoTitle.textContent = "Drop narration MP3 or WAV here";
+        byoSub.textContent = "Aligned automatically to your beat sheet";
+        byoClear.hidden = true;
+      });
+
+      // BGM picker
+      el("bgm-btn").addEventListener("click", () => el("bgm-file-input").click());
+      el("bgm-file-input").addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const lbl = el("bgm-label");
+        lbl.textContent = `Uploading ${file.name}…`;
+        try {
+          const out = await uploadFile(file, "bgm");
+          state.uploadedBgmPath = out.path;
+          lbl.textContent = out.filename;
+          lbl.dataset.tone = "ok";
+          el("bgm-clear-btn").hidden = false;
+        } catch (err) {
+          state.uploadedBgmPath = null;
+          lbl.textContent = err.message;
+          lbl.dataset.tone = "error";
+        }
+        e.target.value = "";
+      });
+      el("bgm-clear-btn").addEventListener("click", () => {
+        state.uploadedBgmPath = null;
+        el("bgm-label").textContent = "Auto ambient bed";
+        el("bgm-label").dataset.tone = "";
+        el("bgm-clear-btn").hidden = true;
+      });
+
+      // Pronunciation dictionary editor
+      const pronRows = el("pron-rows");
+      function addPronRow(term = "", phonetic = "") {
+        const row = document.createElement("div");
+        row.className = "dict-row";
+        const termInput = document.createElement("input");
+        termInput.type = "text";
+        termInput.placeholder = "Display name (e.g. Sung Jin-Woo)";
+        termInput.value = term;
+        const phonInput = document.createElement("input");
+        phonInput.type = "text";
+        phonInput.placeholder = "Spoken form (e.g. Sung Jin Woo)";
+        phonInput.value = phonetic;
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "compact ghost";
+        rmBtn.textContent = "Remove";
+        rmBtn.addEventListener("click", () => row.remove());
+        row.append(termInput, phonInput, rmBtn);
+        pronRows.appendChild(row);
+      }
+      el("add-pron-btn").addEventListener("click", () => addPronRow());
+      el("export-script-hint-btn").addEventListener("click", () => {
+        const note = el("script-tip-note");
+        note.hidden = !note.hidden;
+      });
+      addPronRow();
+
+      function collectPronunciations() {
+        const map = {};
+        for (const row of pronRows.querySelectorAll(".dict-row")) {
+          const [termInput, phonInput] = row.querySelectorAll("input");
+          const k = termInput?.value.trim() || "";
+          const v = phonInput?.value.trim() || "";
+          if (k && v) map[k] = v;
+        }
+        return Object.keys(map).length > 0 ? map : null;
+      }
+
+      // Live preset summary listeners
+      for (const node of document.querySelectorAll('input[name="mode"], input[name="quality"], #encoder-select')) {
+        node.addEventListener("change", updatePresetSummary);
+      }
+      el("tts-provider").addEventListener("change", (e) => loadVoices(e.target.value));
+
+      // SSE job submission & progress UI
+      function closeStream() {
+        if (state.eventSource) {
+          state.eventSource.close();
+          state.eventSource = null;
+        }
+      }
+
+      function applyProgressEvent(evt) {
+        const stageLabel = evt.chapter_id ? `${evt.stage} · ${evt.chapter_id}` : (evt.stage || "working");
+        progStage.textContent = stageLabel;
+        progMessage.textContent = evt.message || "";
+        progMessage.dataset.tone = evt.status === "error" ? "error" : (evt.status === "done" ? "done" : "");
+        progressBar.dataset.status = evt.status || "running";
+
+        if (evt.total > 0) {
+          progressBar.max = evt.total;
+          progressBar.value = Math.min(evt.current, evt.total);
+          progCount.textContent = `${evt.current} / ${evt.total}`;
+        } else if (evt.status === "done") {
+          progressBar.max = 100;
+          progressBar.value = 100;
+          progCount.textContent = "Complete";
+        } else {
+          progressBar.removeAttribute("value");
+          progCount.textContent = "—";
+        }
+
+        progTime.textContent = `Elapsed ${formatDuration(evt.elapsed_s)} · ETA ${formatDuration(evt.eta_s)}`;
+
+        if (evt.status === "running" || evt.status === "queued") {
+          setTopbarState("running", "Rendering");
+          cancelBtn.hidden = false;
+          renderBtn.disabled = true;
+        } else if (evt.status === "done") {
+          setTopbarState("done", "Complete");
+          cancelBtn.hidden = true;
+          renderBtn.disabled = false;
+          openFolderBtn.hidden = false;
+          state.lastOutputPath = evt.output_path || null;
+          if (state.activeJobId) {
+            monitorEmpty.hidden = true;
+            previewVideo.hidden = false;
+            previewVideo.src = `/api/jobs/${encodeURIComponent(state.activeJobId)}/video`;
+            previewVideo.load();
+          }
+          closeStream();
+        } else if (evt.status === "cancelled") {
+          setTopbarState("idle", "Cancelled");
+          cancelBtn.hidden = true;
+          renderBtn.disabled = false;
+          progressBar.max = 100;
+          progressBar.value = 0;
+          closeStream();
+        } else if (evt.status === "error") {
+          setTopbarState("error", "Failed");
+          cancelBtn.hidden = true;
+          renderBtn.disabled = false;
+          closeStream();
+        }
+      }
+
+      el("render-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        closeStream();
+
+        const source = el("source-uri").value.trim();
+        if (!source) {
+          el("source-uri").focus();
+          return;
+        }
+
+        const scriptMode = document.querySelector('input[name="script_mode"]:checked')?.value;
+        const payload = {
+          source,
+          source_id: el("source-type").value || null,
+          output: el("output-path").value.trim() || null,
+          mode: document.querySelector('input[name="mode"]:checked')?.value || "recap",
+          fast: document.querySelector('input[name="quality"]:checked')?.value === "fast",
+          encoder: el("encoder-select").value || "auto",
+          captions: el("opt-captions").checked,
+          karaoke: el("opt-karaoke").checked,
+          resume: el("opt-resume").checked,
+          tts_provider: el("tts-provider").value || "edge",
+          tts_voice: el("tts-voice").value || null,
+          script_path: scriptMode === "upload" ? state.uploadedScriptPath : null,
+          audio_path: state.uploadedAudioPath,
+          bgm_path: state.uploadedBgmPath,
+          pronunciations: collectPronunciations(),
+        };
+
+        renderBtn.disabled = true;
+        cancelBtn.hidden = false;
+        openFolderBtn.hidden = true;
+        state.lastOutputPath = null;
+        progStage.textContent = "Queued";
+        progCount.textContent = "—";
+        progMessage.dataset.tone = "";
+        progMessage.textContent = "Starting render job…";
+        progressBar.removeAttribute("value");
+        setTopbarState("running", "Starting");
+
+        try {
+          const res = await fetch("/api/render", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Failed to start render (${res.status})`);
+          state.activeJobId = data.job_id;
+          const es = new EventSource(`/api/jobs/${encodeURIComponent(data.job_id)}/events`);
+          state.eventSource = es;
+          es.onmessage = (msg) => {
+            try {
+              applyProgressEvent(JSON.parse(msg.data));
+            } catch {
+              // Ignore malformed heartbeat
+            }
+          };
+          es.onerror = () => {
+            if (state.eventSource === es && !renderBtn.disabled) {
+              closeStream();
+            }
+          };
+        } catch (err) {
+          renderBtn.disabled = false;
+          cancelBtn.hidden = true;
+          setTopbarState("error", "Error");
+          progStage.textContent = "Error";
+          progMessage.dataset.tone = "error";
+          progMessage.textContent = err.message || "Could not start render.";
+          progressBar.max = 100;
+          progressBar.value = 0;
+        }
+      });
+
+      cancelBtn.addEventListener("click", async () => {
+        if (!state.activeJobId) return;
+        cancelBtn.disabled = true;
+        try {
+          await fetch(`/api/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: "POST" });
+          progMessage.textContent = "Cancelling render…";
+        } finally {
+          cancelBtn.disabled = false;
+        }
+      });
+
+      openFolderBtn.addEventListener("click", async () => {
+        const body = state.activeJobId
+          ? { job_id: state.activeJobId }
+          : (state.lastOutputPath ? { path: state.lastOutputPath } : null);
+        if (!body) return;
+        try {
+          const res = await fetch("/api/open-folder", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || "Could not open folder.");
+          }
+        } catch (err) {
+          progMessage.dataset.tone = "error";
+          progMessage.textContent = err.message;
+        }
+      });
+
+      // Boot
+      updatePresetSummary();
+      loadSources();
+      loadVoices(el("tts-provider").value);
+    })();
+  </script>
+</body>
+</html>
