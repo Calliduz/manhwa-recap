@@ -1,0 +1,458 @@
+"""Stage 2: Multi-chapter scene director, glossary, and pronunciation overrides."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+from pathlib import Path
+import re
+from typing import Any, get_args
+
+from pydantic import ValidationError
+
+from manhwa_recap.models import (
+    Beat,
+    BeatSheet,
+    CameraMove,
+    Mood,
+    PanelInfo,
+    PanelManifest,
+    SfxCue,
+    VfxName,
+)
+
+_TONE_TAG_RE = re.compile(r"\[[a-zA-Z0-9_\s-]+\]")
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([,.;:!?])")
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
+
+
+def _read_pronunciations_file(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Pronunciation file must contain a JSON object: {path}")
+    return {
+        str(k): str(v)
+        for k, v in raw.items()
+        if str(k).strip()
+    }
+
+
+def load_pronunciations(
+    series_dir: Path | None,
+    extra_path: Path | None = None,
+    beat_sheet: BeatSheet | None = None,
+) -> dict[str, str]:
+    """Merge pronunciation overrides from series_dir, extra_path, and beat_sheet.
+
+    Precedence (lowest to highest):
+    1. ``<series_dir>/pronunciations.json`` (if present)
+    2. ``extra_path`` JSON (if present)
+    3. ``beat_sheet.pronunciations`` (if provided)
+    """
+    merged: dict[str, str] = {}
+    if series_dir is not None:
+        merged.update(_read_pronunciations_file(Path(series_dir) / "pronunciations.json"))
+    if extra_path is not None:
+        merged.update(_read_pronunciations_file(Path(extra_path)))
+    if beat_sheet is not None:
+        for key, value in beat_sheet.pronunciations.items():
+            if key.strip():
+                merged[key] = value
+    return merged
+
+
+def apply_pronunciations(text: str, mapping: dict[str, str]) -> str:
+    """Apply case-insensitive word-boundary substitutions longest-key-first in one pass."""
+    cleaned = {k: v for k, v in mapping.items() if k and k.strip()}
+    if not cleaned or not text:
+        return text
+
+    lookup = {k.lower(): v for k, v in cleaned.items()}
+    ordered_keys = sorted(cleaned.keys(), key=len, reverse=True)
+    pattern = re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(k) for k in ordered_keys) + r")(?!\w)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda match: lookup[match.group(0).lower()], text)
+
+
+def strip_tone_tags(text: str) -> str:
+    """Remove inline bracket tone tags (e.g. ``[whispering]``) without leaving extra spaces."""
+    if not text:
+        return ""
+    without_tags = _TONE_TAG_RE.sub("", text)
+    cleaned_lines: list[str] = []
+    for line in without_tags.splitlines():
+        collapsed = _MULTI_SPACE_RE.sub(" ", line)
+        collapsed = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", collapsed)
+        cleaned_lines.append(collapsed.strip())
+    return "\n".join(cleaned_lines).strip()
+
+
+def export_readable_script(beat_sheet: BeatSheet, out_path: Path) -> Path:
+    """Export clean narration text stripped of tone tags for external TTS or recording."""
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        cleaned
+        for beat in beat_sheet.beats
+        if (cleaned := strip_tone_tags(beat.text))
+    ]
+    content = ("\n\n".join(lines) + "\n") if lines else ""
+    target.write_text(content, encoding="utf-8")
+    return target
+
+
+def validate_beat_sheet(beat_sheet: BeatSheet, manifest: PanelManifest) -> list[str]:
+    """Validate that beat_sheet covers every non-skipped manifest panel once in reading order."""
+    errors: list[str] = []
+    order_index = {panel.id: idx for idx, panel in enumerate(manifest.panels)}
+
+    skipped: set[str] = set()
+    for pid in beat_sheet.skip_panels:
+        if pid not in order_index:
+            errors.append(f"Unknown panel ID in skip_panels: {pid}")
+            continue
+        if pid in skipped:
+            errors.append(f"Duplicate panel ID in skip_panels: {pid}")
+            continue
+        skipped.add(pid)
+
+    seen_in_beats: dict[str, str] = {}
+    last_index = -1
+    last_panel_id = ""
+
+    for beat in beat_sheet.beats:
+        beat_panel_set = set(beat.panels)
+        for pid in beat.panels:
+            if pid not in order_index:
+                errors.append(f"Unknown panel ID '{pid}' in beat '{beat.id}'.")
+                continue
+            if pid in skipped:
+                errors.append(f"Panel '{pid}' in beat '{beat.id}' is also listed in skip_panels.")
+            if pid in seen_in_beats:
+                errors.append(
+                    f"Duplicate panel ID '{pid}' in beat '{beat.id}' "
+                    f"(already used in beat '{seen_in_beats[pid]}')."
+                )
+            else:
+                seen_in_beats[pid] = beat.id
+                idx = order_index[pid]
+                if idx < last_index:
+                    errors.append(
+                        f"Panel '{pid}' in beat '{beat.id}' is out of reading order "
+                        f"(appears after '{last_panel_id}')."
+                    )
+                else:
+                    last_index = idx
+                    last_panel_id = pid
+
+        for override_pid in beat.panel_overrides:
+            if override_pid not in order_index:
+                errors.append(
+                    f"Unknown panel ID '{override_pid}' in panel_overrides of beat '{beat.id}'."
+                )
+            elif override_pid not in beat_panel_set:
+                errors.append(
+                    f"panel_overrides key '{override_pid}' is not listed in beat '{beat.id}' panels."
+                )
+
+    for panel in manifest.panels:
+        if panel.id not in seen_in_beats and panel.id not in skipped:
+            errors.append(f"Missing panel ID from beats and skip_panels: {panel.id}")
+
+    return errors
+
+
+def _schema_guide() -> str:
+    moods = " | ".join(get_args(Mood))
+    cameras = " | ".join(get_args(CameraMove))
+    vfx = " | ".join(get_args(VfxName))
+    sfx = " | ".join(get_args(SfxCue))
+    return (
+        "{\n"
+        '  "series_title": "string",\n'
+        '  "chapter_id": "string",\n'
+        '  "chapter_recap": "string (concise rolling summary for continuity)",\n'
+        '  "skip_panels": ["panel_id", "..."],\n'
+        '  "pronunciations": {"Display Name": "Pho-net-ic"},\n'
+        '  "beats": [\n'
+        "    {\n"
+        '      "id": "b01",\n'
+        '      "panels": ["001_01", "001_02"],\n'
+        '      "text": "Engaging spoken recap narration (optional inline tags like [whispering], [pause]).",\n'
+        f'      "mood": "{moods}",\n'
+        f'      "camera": null | "{cameras}",\n'
+        f'      "vfx": "{vfx}",\n'
+        f'      "sfx": ["{sfx}"],\n'
+        '      "panel_overrides": {"001_02": {"camera": "punch_in", "vfx": "none", "sfx": []}},\n'
+        '      "clip_override": null\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+
+
+def _format_panel_list(panels: list[PanelInfo]) -> str:
+    lines: list[str] = []
+    for panel in panels:
+        card_tag = " [card]" if panel.is_card else ""
+        lines.append(f"- {panel.id} ({panel.width}x{panel.height}){card_tag}")
+    return "\n".join(lines)
+
+
+def _build_prompt_body(
+    *,
+    chapter_id: str,
+    panels: list[PanelInfo],
+    series_context: str,
+    prev_recap: str,
+    sheet_refs: list[str] | None = None,
+    validation_errors: list[str] | None = None,
+) -> str:
+    sections: list[str] = [
+        "You are an expert manhwa recap director creating a tightly paced 9:16 video beat sheet.",
+        f"Chapter ID: {chapter_id}",
+    ]
+
+    if sheet_refs is not None:
+        sheet_block = "\n".join(f"- {ref}" for ref in sheet_refs) if sheet_refs else "(no sheets)"
+        sections.append(f"Contact sheets (attach these images in order):\n{sheet_block}")
+
+    if series_context.strip():
+        sections.append(f"Series context & character glossary:\n{series_context.strip()}")
+
+    if prev_recap.strip():
+        sections.append(f"Recap so far:\n{prev_recap.strip()}")
+
+    sections.append(
+        "Panels in strict reading order (every panel MUST appear exactly once in `beats` "
+        "or in `skip_panels`, and NEVER out of order):\n"
+        + _format_panel_list(panels)
+    )
+
+    sections.append(
+        "Return ONLY valid JSON matching this exact BeatSheet schema:\n"
+        + _schema_guide()
+    )
+
+    sections.append(
+        "Rules:\n"
+        "- Cover EVERY panel ID above once, strictly in reading order.\n"
+        "- Put blank/credit/watermark panels in `skip_panels`.\n"
+        "- Keep narration punchy, faithful to the artwork and speech bubbles, with smooth transitions.\n"
+        "- Update `chapter_recap` with a concise cumulative summary for the next batch/chapter.\n"
+        "- Add phonetic entries to `pronunciations` for tricky character/place names if helpful."
+    )
+
+    if validation_errors:
+        err_lines = "\n".join(f"- {err}" for err in validation_errors)
+        sections.append(
+            "Your previous response failed validation. Fix ALL errors below and return corrected JSON:\n"
+            + err_lines
+        )
+
+    return "\n\n".join(sections)
+
+
+def export_director_prompt(
+    manifest: PanelManifest,
+    out_dir: Path,
+    series_context: str = "",
+    prev_recap: str = "",
+) -> Path:
+    """Write ``director_prompt.txt`` referencing ``sheets/sheet_XX.jpg`` for manual web chats."""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    sheet_refs = [f"sheets/{Path(sheet).name}" for sheet in manifest.sheets]
+    prompt_text = _build_prompt_body(
+        chapter_id=manifest.chapter_id,
+        panels=manifest.panels,
+        series_context=series_context,
+        prev_recap=prev_recap,
+        sheet_refs=sheet_refs,
+    )
+    prompt_path = target_dir / "director_prompt.txt"
+    prompt_path.write_text(prompt_text + "\n", encoding="utf-8")
+    return prompt_path
+
+
+def _extract_json_text(raw_text: str) -> str:
+    stripped = raw_text.strip()
+    match = _CODE_FENCE_RE.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return stripped
+
+
+def _resolve_panel_image_path(panel: PanelInfo) -> Path:
+    if panel.director_path:
+        director_p = Path(panel.director_path)
+        if director_p.exists():
+            return director_p
+    full_p = Path(panel.path)
+    if full_p.exists():
+        return full_p
+    raise FileNotFoundError(
+        f"Image file not found for panel '{panel.id}' "
+        f"(director_path={panel.director_path!r}, path={panel.path!r})."
+    )
+
+
+def _guess_mime_type(path: Path) -> str:
+    mime, _ = mimetypes.guess_type(path.name)
+    return mime or "image/jpeg"
+
+
+def _parse_and_validate_batch(
+    raw_text: str,
+    batch_manifest: PanelManifest,
+) -> tuple[BeatSheet | None, list[str]]:
+    json_text = _extract_json_text(raw_text)
+    try:
+        parsed = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        return None, [f"Invalid JSON response: {exc.msg} (line {exc.lineno}, col {exc.colno})."]
+    try:
+        batch_sheet = BeatSheet.model_validate(parsed)
+    except ValidationError as exc:
+        return None, [f"Schema validation error: {err['msg']}" for err in exc.errors()]
+    errors = validate_beat_sheet(batch_sheet, batch_manifest)
+    return batch_sheet, errors
+
+
+def _renumber_beats(beats: list[Beat]) -> list[Beat]:
+    width = max(2, len(str(len(beats))))
+    return [
+        beat.model_copy(update={"id": f"b{idx:0{width}d}"})
+        for idx, beat in enumerate(beats, start=1)
+    ]
+
+
+def direct_with_gemini(
+    manifest: PanelManifest,
+    api_key: str,
+    model: str = "gemini-2.5-flash",
+    series_context: str = "",
+    prev_recap: str = "",
+    batch_size: int = 40,
+) -> BeatSheet:
+    """Direct a chapter using Gemini Flash in batches of ``<= batch_size`` panels.
+
+    Imports ``google.genai`` lazily so non-Gemini workflows and tests work without it installed.
+    Retries once per batch on JSON, schema, or coverage/order validation errors.
+    """
+    cleaned_key = (api_key or "").strip()
+    if not cleaned_key:
+        raise ValueError(
+            "GEMINI_API_KEY is missing or empty. Set GEMINI_API_KEY in your environment or .env "
+            "file, or use `manhwa-recap prep-prompt` / `--script beats.json` instead."
+        )
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as exc:
+        raise ImportError(
+            "The optional `google-genai` package is required for Gemini directing. "
+            'Install it with: pip install "manhwa-recap[director]"'
+        ) from exc
+
+    if not manifest.panels:
+        return BeatSheet(
+            series_title="",
+            chapter_id=manifest.chapter_id,
+            chapter_recap=prev_recap,
+            beats=[],
+        )
+
+    client = genai.Client(api_key=cleaned_key)
+    config = types.GenerateContentConfig(response_mime_type="application/json")
+
+    rolling_recap = prev_recap
+    series_title = ""
+    all_beats: list[Beat] = []
+    all_skip: list[str] = []
+    skip_seen: set[str] = set()
+    all_pronunciations: dict[str, str] = {}
+
+    for start in range(0, len(manifest.panels), batch_size):
+        batch_panels = manifest.panels[start : start + batch_size]
+        batch_manifest = PanelManifest(chapter_id=manifest.chapter_id, panels=batch_panels)
+
+        image_parts: list[Any] = []
+        for panel in batch_panels:
+            img_path = _resolve_panel_image_path(panel)
+            image_parts.append(f"Panel ID: {panel.id}")
+            image_parts.append(
+                types.Part.from_bytes(
+                    data=img_path.read_bytes(),
+                    mime_type=_guess_mime_type(img_path),
+                )
+            )
+
+        validation_errors: list[str] | None = None
+        batch_sheet: BeatSheet | None = None
+
+        for attempt in range(2):
+            prompt_text = _build_prompt_body(
+                chapter_id=manifest.chapter_id,
+                panels=batch_panels,
+                series_context=series_context,
+                prev_recap=rolling_recap,
+                validation_errors=validation_errors,
+            )
+            contents: list[Any] = [prompt_text, *image_parts]
+            response = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+            raw_text = response.text or ""
+            batch_sheet, errors = _parse_and_validate_batch(raw_text, batch_manifest)
+            if not errors and batch_sheet is not None:
+                break
+            validation_errors = errors
+            if attempt == 1:
+                joined = "; ".join(errors)
+                raise ValueError(
+                    f"Gemini director validation failed after retry for batch "
+                    f"{start + 1}-{start + len(batch_panels)}: {joined}"
+                )
+
+        assert batch_sheet is not None
+        if not series_title and batch_sheet.series_title.strip():
+            series_title = batch_sheet.series_title.strip()
+        if batch_sheet.chapter_recap.strip():
+            rolling_recap = batch_sheet.chapter_recap.strip()
+        for pid in batch_sheet.skip_panels:
+            if pid not in skip_seen:
+                skip_seen.add(pid)
+                all_skip.append(pid)
+        all_pronunciations.update(batch_sheet.pronunciations)
+        all_beats.extend(batch_sheet.beats)
+
+    return BeatSheet(
+        series_title=series_title,
+        chapter_id=manifest.chapter_id,
+        chapter_recap=rolling_recap,
+        skip_panels=all_skip,
+        pronunciations=all_pronunciations,
+        beats=_renumber_beats(all_beats),
+    )
+
+
+__all__ = [
+    "load_pronunciations",
+    "apply_pronunciations",
+    "strip_tone_tags",
+    "export_readable_script",
+    "validate_beat_sheet",
+    "export_director_prompt",
+    "direct_with_gemini",
+]
