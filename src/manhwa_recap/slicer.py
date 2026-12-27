@@ -53,8 +53,10 @@ def _encode_jpeg(img: np.ndarray, quality: int) -> bytes:
 def _gutter_row_mask(img: np.ndarray) -> np.ndarray:
     """Return a boolean mask marking uniform white or black horizontal gutter rows."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    row_std = gray.std(axis=1)
-    row_mean = gray.mean(axis=1)
+    g32 = gray.astype(np.float32)
+    row_mean = g32.mean(axis=1)
+    row_var = np.maximum(0.0, (g32 * g32).mean(axis=1) - row_mean * row_mean)
+    row_std = np.sqrt(row_var)
     return (row_std < GUTTER_STD_THRESHOLD) & (
         (row_mean >= GUTTER_WHITE_MEAN) | (row_mean <= GUTTER_BLACK_MEAN)
     )
@@ -119,7 +121,11 @@ def _resize_to_max_edge(img: np.ndarray, max_edge: int) -> np.ndarray:
     return cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
 
-def _write_contact_sheets(panels: list[PanelInfo], sheets_dir: Path) -> list[str]:
+def _write_contact_sheets(
+    panels: list[PanelInfo],
+    sheets_dir: Path,
+    thumbs: dict[str, np.ndarray] | None = None,
+) -> list[str]:
     """Render readable 2x2 contact sheets with panel ID and dimension badges."""
     if not panels:
         return []
@@ -154,15 +160,19 @@ def _write_contact_sheets(panels: list[PanelInfo], sheets_dir: Path) -> list[str
                 cv2.LINE_AA,
             )
 
-            # Thumbnail area (read director copy to stay light on RAM)
-            thumb_src = Path(info.director_path) if info.director_path else Path(info.path)
-            thumb = _read_image_bgr(thumb_src)
-            th, tw = thumb.shape[:2]
-            scale = min(SHEET_CELL_W / float(tw), SHEET_CELL_H / float(th))
-            fit_w = max(1, int(round(tw * scale)))
-            fit_h = max(1, int(round(th * scale)))
-            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-            resized = cv2.resize(thumb, (fit_w, fit_h), interpolation=interp)
+            # Use pre-fitted in-memory thumbnail when available to avoid re-reading JPEGs.
+            if thumbs is not None and info.id in thumbs:
+                resized = thumbs[info.id]
+                fit_h, fit_w = resized.shape[:2]
+            else:
+                thumb_src = Path(info.director_path) if info.director_path else Path(info.path)
+                thumb = _read_image_bgr(thumb_src)
+                th, tw = thumb.shape[:2]
+                scale = min(SHEET_CELL_W / float(tw), SHEET_CELL_H / float(th))
+                fit_w = max(1, int(round(tw * scale)))
+                fit_h = max(1, int(round(th * scale)))
+                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+                resized = cv2.resize(thumb, (fit_w, fit_h), interpolation=interp)
 
             area_y0 = y0 + SHEET_HEADER_H
             cv2.rectangle(canvas, (x0, area_y0), (x0 + SHEET_CELL_W, area_y0 + SHEET_CELL_H), (12, 12, 16), -1)
@@ -202,6 +212,7 @@ def slice_chapter(
     )
 
     emitted: list[PanelInfo] = []
+    sheet_thumbs: dict[str, np.ndarray] = {}
     stem_counts: dict[str, int] = {}
 
     pending_parts: list[np.ndarray] = []
@@ -243,6 +254,13 @@ def slice_chapter(
             director_img = _resize_to_max_edge(piece, max_panel_edge)
             director_path = director_dir / f"{panel_id}.jpg"
             director_path.write_bytes(_encode_jpeg(director_img, DIRECTOR_JPEG_QUALITY))
+
+            dh, dw = director_img.shape[:2]
+            t_scale = min(SHEET_CELL_W / float(dw), SHEET_CELL_H / float(dh))
+            fit_w = max(1, int(round(dw * t_scale)))
+            fit_h = max(1, int(round(dh * t_scale)))
+            t_interp = cv2.INTER_AREA if t_scale < 1.0 else cv2.INTER_LINEAR
+            sheet_thumbs[panel_id] = cv2.resize(director_img, (fit_w, fit_h), interpolation=t_interp)
 
             emitted.append(
                 PanelInfo(
@@ -300,7 +318,8 @@ def slice_chapter(
 
     _flush_pending()
 
-    sheet_paths = _write_contact_sheets(emitted, sheets_dir)
+    sheet_paths = _write_contact_sheets(emitted, sheets_dir, thumbs=sheet_thumbs)
+    sheet_thumbs.clear()
     manifest = PanelManifest(
         chapter_id=chapter_id,
         panels=emitted,

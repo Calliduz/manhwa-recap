@@ -332,3 +332,39 @@ def test_direct_with_gemini_raises_after_failed_retry(
     with pytest.raises(ValueError, match="validation"):
         direct_with_gemini(manifest, api_key="dummy-key", batch_size=10)
     assert len(calls) == 2
+
+
+def test_build_readable_script_and_combined_director_prompt(tmp_path: Path):
+    from manhwa_recap.director import build_readable_script, export_combined_director_prompt
+
+    bs1 = BeatSheet(
+        series_title="Test",
+        chapter_id="ch01",
+        beats=[Beat(id="b01", panels=["001_01"], text="[whispering] Pyo rises.", mood="tense")],
+    )
+    bs2 = BeatSheet(
+        series_title="Test",
+        chapter_id="ch02",
+        beats=[Beat(id="b01", panels=["002_01"], text="[pause] Dawn breaks.", mood="calm")],
+    )
+    script = build_readable_script([bs1, bs2], pronunciations={"Pyo": "Pyoh"})
+    assert script == "Pyoh rises.\n\nDawn breaks.\n"
+    assert "[whispering]" not in script
+    assert "[pause]" not in script
+
+    m1 = _make_manifest(["001_01"], tmp_path)
+    m2 = _make_manifest(["002_01"], tmp_path)
+    m1.chapter_id = "ch01"
+    m2.chapter_id = "ch02"
+    m1.sheets = [str(tmp_path / "sheet_01.jpg")]
+    m2.sheets = [str(tmp_path / "sheet_01.jpg")]
+
+    out_path = export_combined_director_prompt([("ch01", m1), ("ch02", m2)], tmp_path, series_context="Murim")
+    assert out_path.name == "combined_director_prompt.txt"
+    text = out_path.read_text(encoding="utf-8")
+    assert "JSON array" in text
+    assert "ch01/sheets/sheet_01.jpg" in text
+    assert "ch02/sheets/sheet_01.jpg" in text
+    assert "### Chapter 1: ch01" in text
+    assert "### Chapter 2: ch02" in text
+    assert "001_01" in text and "002_01" in text

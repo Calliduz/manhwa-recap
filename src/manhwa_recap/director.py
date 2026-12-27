@@ -96,14 +96,28 @@ def export_readable_script(beat_sheet: BeatSheet, out_path: Path) -> Path:
     """Export clean narration text stripped of tone tags for external TTS or recording."""
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        cleaned
-        for beat in beat_sheet.beats
-        if (cleaned := strip_tone_tags(beat.text))
-    ]
-    content = ("\n\n".join(lines) + "\n") if lines else ""
+    content = build_readable_script([beat_sheet])
     target.write_text(content, encoding="utf-8")
     return target
+
+
+def build_readable_script(
+    beat_sheets: list[BeatSheet],
+    pronunciations: dict[str, str] | None = None,
+) -> str:
+    """Build clean spoken narration text across one or more BeatSheets for external TTS."""
+    paragraphs: list[str] = []
+    for sheet in beat_sheets:
+        mapping = dict(sheet.pronunciations)
+        if pronunciations:
+            mapping.update(pronunciations)
+        for beat in sheet.beats:
+            cleaned = strip_tone_tags(beat.text)
+            if mapping:
+                cleaned = apply_pronunciations(cleaned, mapping)
+            if cleaned:
+                paragraphs.append(cleaned)
+    return ("\n\n".join(paragraphs) + "\n") if paragraphs else ""
 
 
 def validate_beat_sheet(beat_sheet: BeatSheet, manifest: PanelManifest) -> list[str]:
@@ -280,6 +294,52 @@ def export_director_prompt(
     return prompt_path
 
 
+def export_combined_director_prompt(
+    manifests: list[tuple[str, PanelManifest]],
+    out_dir: Path,
+    series_context: str = "",
+) -> Path:
+    """Write ``combined_director_prompt.txt`` covering multiple chapters as a JSON array."""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    sections: list[str] = [
+        f"You are an expert manhwa recap director creating a cohesive, tightly paced 9:16 video beat sheet across {len(manifests)} chapters.",
+        "Return ONLY a valid JSON array `[BeatSheet, ...]` with EXACTLY one BeatSheet object per chapter below, in the same chapter order.",
+    ]
+
+    if series_context.strip():
+        sections.append(f"Series context & character glossary:\n{series_context.strip()}")
+
+    sections.append(
+        "Each element of the returned JSON array MUST match this exact BeatSheet schema:\n"
+        + _schema_guide()
+    )
+
+    sections.append(
+        "Rules:\n"
+        "- Maintain rolling continuity across chapters via `chapter_recap` and natural transitions.\n"
+        "- Cover EVERY panel ID in each chapter once, strictly in reading order.\n"
+        "- Put blank/credit/watermark panels in `skip_panels`.\n"
+        "- Keep narration punchy, faithful to the artwork and speech bubbles.\n"
+        "- Add phonetic entries to `pronunciations` for tricky character/place names if helpful."
+    )
+
+    for idx, (slug, manifest) in enumerate(manifests, start=1):
+        sheet_refs = [f"{slug}/sheets/{Path(sheet).name}" for sheet in manifest.sheets]
+        sheet_block = "\n".join(f"  - {ref}" for ref in sheet_refs) if sheet_refs else "  (no sheets)"
+        panel_lines = "\n".join(f"  {_format_panel_list([p])}" for p in manifest.panels)
+        sections.append(
+            f"### Chapter {idx}: {manifest.chapter_id}\n"
+            f"Contact sheets:\n{sheet_block}\n"
+            f"Panels in reading order ({len(manifest.panels)}):\n{panel_lines}"
+        )
+
+    prompt_path = target_dir / "combined_director_prompt.txt"
+    prompt_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
+    return prompt_path
+
+
 def _extract_json_text(raw_text: str) -> str:
     stripped = raw_text.strip()
     match = _CODE_FENCE_RE.match(stripped)
@@ -451,8 +511,10 @@ __all__ = [
     "load_pronunciations",
     "apply_pronunciations",
     "strip_tone_tags",
+    "build_readable_script",
     "export_readable_script",
     "validate_beat_sheet",
     "export_director_prompt",
+    "export_combined_director_prompt",
     "direct_with_gemini",
 ]

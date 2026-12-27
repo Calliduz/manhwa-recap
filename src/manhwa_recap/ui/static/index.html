@@ -1284,6 +1284,20 @@
             </div>
           </div>
 
+          <div class="field span-2" id="vo-script-wrap" hidden>
+            <div class="prompt-box">
+              <span class="field-label" style="margin:0;">Voiceover script (paste into Google AI Studio TTS, then drop audio below)</span>
+              <div class="prompt-actions">
+                <button type="button" class="compact" id="copy-vo-script-btn">Copy Voiceover Script</button>
+                <button type="button" class="compact ghost" id="download-vo-script-btn">Download script.txt</button>
+              </div>
+              <details class="disclosure" style="margin-top:0; padding-top:6px;">
+                <summary>Preview voiceover text</summary>
+                <textarea id="vo-script-preview" class="code-input" readonly rows="4" style="margin-top:8px;"></textarea>
+              </details>
+            </div>
+          </div>
+
           <div class="field">
             <label class="field-label" for="tts-provider">TTS provider</label>
             <select id="tts-provider" name="tts_provider">
@@ -1471,8 +1485,11 @@
         uploadedAudioPath: null,
         uploadedBgmPath: null,
         inspectedChapterCount: 0,
+        prepOutDir: null,
+        combinedPromptText: "",
         preppedChapters: [],
         scriptEstimate: null,
+        readableScript: "",
       };
 
       const el = (id) => document.getElementById(id);
@@ -1857,11 +1874,27 @@
         radio.addEventListener("change", syncScriptModePanels);
       }
 
-      function showPreppedChapter(idx) {
+      function showPreppedChapter(val) {
+        if (val === "all") {
+          const totalPanels = state.preppedChapters.reduce((sum, c) => sum + (c.panel_count || 0), 0);
+          const totalSheets = state.preppedChapters.reduce((sum, c) => sum + (c.sheet_count || 0), 0);
+          el("prep-prompt-text").value = state.combinedPromptText || "";
+          el("prep-chapter-meta").textContent = `${state.preppedChapters.length} ch · ${totalPanels} panels · ${totalSheets} sheets (JSON array)`;
+          return;
+        }
+        const idx = parseInt(val, 10) || 0;
         const item = state.preppedChapters[idx];
         if (!item) return;
         el("prep-prompt-text").value = item.prompt_text || "";
         el("prep-chapter-meta").textContent = `${item.panel_count} panels · ${item.sheet_count} contact sheets`;
+      }
+
+      function syncReadableScriptBox() {
+        const hasText = Boolean(state.readableScript && state.readableScript.trim());
+        el("vo-script-wrap").hidden = !hasText;
+        if (hasText) {
+          el("vo-script-preview").value = state.readableScript;
+        }
       }
 
       el("prep-prompt-btn").addEventListener("click", async () => {
@@ -1891,9 +1924,17 @@
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || `Prep prompt failed (${res.status})`);
+          state.prepOutDir = data.out_dir || null;
+          state.combinedPromptText = data.combined_prompt_text || "";
           state.preppedChapters = data.chapters || [];
           const sel = el("prep-chapter-select");
           sel.innerHTML = "";
+          if (state.preppedChapters.length > 1) {
+            const allOpt = document.createElement("option");
+            allOpt.value = "all";
+            allOpt.textContent = `All ${state.preppedChapters.length} chapters (Combined JSON array)`;
+            sel.appendChild(allOpt);
+          }
           state.preppedChapters.forEach((ch, i) => {
             const opt = document.createElement("option");
             opt.value = String(i);
@@ -1902,7 +1943,12 @@
           });
           sel.hidden = state.preppedChapters.length <= 1;
           el("prep-result-wrap").hidden = state.preppedChapters.length === 0;
-          if (state.preppedChapters.length > 0) showPreppedChapter(0);
+          if (state.preppedChapters.length > 1) {
+            sel.value = "all";
+            showPreppedChapter("all");
+          } else if (state.preppedChapters.length === 1) {
+            showPreppedChapter("0");
+          }
           status.dataset.tone = "ok";
           status.textContent = `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets in any AI chat.`;
         } catch (err) {
@@ -1914,7 +1960,7 @@
       });
 
       el("prep-chapter-select").addEventListener("change", (e) => {
-        showPreppedChapter(parseInt(e.target.value, 10) || 0);
+        showPreppedChapter(e.target.value);
       });
 
       el("copy-prompt-btn").addEventListener("click", async () => {
@@ -1934,18 +1980,47 @@
       });
 
       el("open-sheets-btn").addEventListener("click", async () => {
-        const idx = parseInt(el("prep-chapter-select").value, 10) || 0;
-        const item = state.preppedChapters[idx];
-        if (!item?.sheets_dir) return;
+        const val = el("prep-chapter-select").value;
+        const targetPath = val === "all"
+          ? state.prepOutDir
+          : state.preppedChapters[parseInt(val, 10) || 0]?.sheets_dir;
+        if (!targetPath) return;
         try {
           await fetch("/api/open-folder", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: item.sheets_dir }),
+            body: JSON.stringify({ path: targetPath }),
           });
         } catch {
           // Non-fatal
         }
+      });
+
+      el("copy-vo-script-btn").addEventListener("click", async () => {
+        const text = state.readableScript;
+        if (!text) return;
+        const btn = el("copy-vo-script-btn");
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          el("vo-script-preview").select();
+          document.execCommand("copy");
+        }
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = "Copy Voiceover Script"; }, 1600);
+      });
+
+      el("download-vo-script-btn").addEventListener("click", () => {
+        if (!state.readableScript) return;
+        const blob = new Blob([state.readableScript], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "script.txt";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
       });
 
       el("save-pasted-script-btn").addEventListener("click", async () => {
@@ -1971,12 +2046,16 @@
           if (!res.ok) throw new Error(data.detail || `Validation failed (${res.status})`);
           state.uploadedScriptPath = data.path;
           state.scriptEstimate = data.estimate || null;
+          state.readableScript = data.readable_script || "";
+          syncReadableScriptBox();
           status.dataset.tone = "ok";
           status.textContent = `Ready · ${(data.chapter_ids || []).length} ch · ${data.estimate?.beats || 0} beats · ${(data.estimate?.characters || 0).toLocaleString()} chars`;
           updateElevenLabsEstimate();
         } catch (err) {
           state.uploadedScriptPath = null;
           state.scriptEstimate = null;
+          state.readableScript = "";
+          syncReadableScriptBox();
           status.dataset.tone = "error";
           status.textContent = err.message;
           updateElevenLabsEstimate();
@@ -2005,11 +2084,15 @@
           if (estRes.ok) {
             const estData = await estRes.json();
             state.scriptEstimate = estData.estimate || null;
+            state.readableScript = estData.readable_script || "";
+            syncReadableScriptBox();
             updateElevenLabsEstimate();
           }
         } catch (err) {
           state.uploadedScriptPath = null;
           state.scriptEstimate = null;
+          state.readableScript = "";
+          syncReadableScriptBox();
           lbl.textContent = err.message;
           lbl.dataset.tone = "error";
           updateElevenLabsEstimate();

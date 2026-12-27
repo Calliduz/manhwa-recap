@@ -24,7 +24,12 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from manhwa_recap.config import CACHE_DIR, load_env_keys, mask_secret, save_env_keys
-from manhwa_recap.director import _extract_json_text, export_director_prompt
+from manhwa_recap.director import (
+    _extract_json_text,
+    build_readable_script,
+    export_combined_director_prompt,
+    export_director_prompt,
+)
 from manhwa_recap.models import BeatSheet, RenderConfig
 from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent, run_pipeline
 from manhwa_recap.slicer import slice_chapter
@@ -569,6 +574,7 @@ def create_app() -> FastAPI:
             series_ctx = (src_path / "series_context.md").read_text(encoding="utf-8")
 
         results: list[dict[str, Any]] = []
+        manifest_pairs: list[tuple[str, Any]] = []
         used_slugs: set[str] = set()
         for ch in chapters:
             base_slug = _SAFE_STEM_RE.sub("_", ch.id.strip()).strip("._-") or "chapter"
@@ -591,6 +597,7 @@ def create_app() -> FastAPI:
                     detail=f"Failed preparing prompt for chapter '{ch.id}': {exc}",
                 ) from exc
 
+            manifest_pairs.append((slug, manifest))
             results.append(
                 {
                     "chapter_id": ch.id,
@@ -602,7 +609,24 @@ def create_app() -> FastAPI:
                 }
             )
 
-        return {"out_dir": str(out_dir.resolve()), "chapters": results}
+        if len(manifest_pairs) > 1:
+            combined_path = export_combined_director_prompt(
+                manifest_pairs, out_dir, series_context=series_ctx
+            )
+            combined_text = combined_path.read_text(encoding="utf-8")
+        elif results:
+            combined_path = Path(results[0]["prompt_path"])
+            combined_text = results[0]["prompt_text"]
+        else:
+            combined_path = out_dir / "director_prompt.txt"
+            combined_text = ""
+
+        return {
+            "out_dir": str(out_dir.resolve()),
+            "combined_prompt_path": str(combined_path.resolve()),
+            "combined_prompt_text": combined_text,
+            "chapters": results,
+        }
 
     @app.post("/api/save-script")
     def save_script(req: SaveScriptRequest) -> dict[str, Any]:
@@ -626,12 +650,15 @@ def create_app() -> FastAPI:
         dest = (upload_dir / filename).resolve()
         payload_obj: Any = sheets[0].model_dump() if len(sheets) == 1 else [s.model_dump() for s in sheets]
         dest.write_text(json.dumps(payload_obj, indent=2, ensure_ascii=False), encoding="utf-8")
-        est = estimate_tts_usage(sheets, pronunciations=_clean_pronunciations(req.pronunciations))
+        clean_pron = _clean_pronunciations(req.pronunciations)
+        est = estimate_tts_usage(sheets, pronunciations=clean_pron)
+        readable_script = build_readable_script(sheets, pronunciations=clean_pron)
         return {
             "path": str(dest),
             "filename": filename,
             "chapter_ids": [s.chapter_id for s in sheets],
             "estimate": est,
+            "readable_script": readable_script,
         }
 
     @app.post("/api/estimate-script")
@@ -649,10 +676,13 @@ def create_app() -> FastAPI:
             sheets = _parse_beat_sheets_payload(parsed)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Could not parse script JSON: {exc}") from exc
-        est = estimate_tts_usage(sheets, pronunciations=_clean_pronunciations(req.pronunciations))
+        clean_pron = _clean_pronunciations(req.pronunciations)
+        est = estimate_tts_usage(sheets, pronunciations=clean_pron)
+        readable_script = build_readable_script(sheets, pronunciations=clean_pron)
         return {
             "chapter_ids": [s.chapter_id for s in sheets],
             "estimate": est,
+            "readable_script": readable_script,
         }
 
     @app.post("/api/render", status_code=202)

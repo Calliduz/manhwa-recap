@@ -282,11 +282,15 @@ def test_inspect_and_prep_prompt_and_save_script_endpoints(tmp_path, monkeypatch
 
     prep = client.post(
         "/api/prep-prompt",
-        json={"source": str(series_zip), "chapter_start": 1, "chapter_end": 1},
+        json={"source": str(series_zip), "chapter_start": 1, "chapter_end": 2},
     )
     assert prep.status_code == 200
     prep_body = prep.json()
-    assert len(prep_body["chapters"]) == 1
+    assert len(prep_body["chapters"]) == 2
+    assert Path(prep_body["combined_prompt_path"]).is_file()
+    assert "JSON array" in prep_body["combined_prompt_text"]
+    assert "Chapter 1" in prep_body["combined_prompt_text"]
+    assert "Chapter 2" in prep_body["combined_prompt_text"]
     ch_res = prep_body["chapters"][0]
     assert ch_res["chapter_id"] == "Chapter 1"
     assert ch_res["panel_count"] >= 1
@@ -325,6 +329,7 @@ def test_inspect_and_prep_prompt_and_save_script_endpoints(tmp_path, monkeypatch
     assert saved_body["estimate"]["characters"] == 11  # "Hello Pyoh."
     assert saved_body["estimate"]["elevenlabs_credits_multilingual_v2"] == 11
     assert saved_body["estimate"]["elevenlabs_credits_flash_v2_5"] == 6
+    assert saved_body["readable_script"].strip() == "Hello Pyoh."
 
     est = client.post(
         "/api/estimate-script",
@@ -332,6 +337,7 @@ def test_inspect_and_prep_prompt_and_save_script_endpoints(tmp_path, monkeypatch
     )
     assert est.status_code == 200
     assert est.json()["estimate"]["characters"] == 11
+    assert est.json()["readable_script"].strip() == "Hello Pyoh."
 
     # Invalid JSON rejected cleanly with 400
     bad = client.post("/api/save-script", json={"raw_json": "{not valid json"})
