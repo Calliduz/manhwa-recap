@@ -491,3 +491,64 @@ def test_build_mood_reactive_bgm_procedural_and_custom_file(tmp_path: Path):
     rms_action = float(np.sqrt(np.mean(reactive[:, int(2.0 * sr) : int(2.6 * sr)] ** 2)))
     rms_somber = float(np.sqrt(np.mean(reactive[:, int(3.3 * sr) : int(3.8 * sr)] ** 2)))
     assert rms_action > rms_somber * 1.25
+
+
+def test_chunked_long_audio_mastering_paths(tmp_path: Path):
+    from manhwa_recap.audio import (
+        PEAK_LIMIT,
+        _FFT_CHUNK,
+        build_mood_reactive_bgm,
+        master_voice_track,
+        measure_lufs,
+    )
+
+    sr = 44100
+    dur_s = 15.0  # 661,500 samples > _FFT_CHUNK (524,288)
+    n = int(round(dur_s * sr))
+    assert n > _FFT_CHUNK
+
+    t = np.linspace(0.0, dur_s, n, endpoint=False, dtype=np.float32)
+    speech_sig = (
+        0.15 * np.sin(2.0 * np.pi * 300.0 * t)
+        + 0.08 * np.sin(2.0 * np.pi * 1200.0 * t)
+    ).astype(np.float32)
+    voice = np.stack([speech_sig, speech_sig], axis=0)
+
+    raw_lufs = measure_lufs(voice, sr=sr)
+    assert np.isfinite(raw_lufs)
+
+    mastered = master_voice_track(voice, sr=sr, target_lufs=-14.0)
+    assert mastered.shape == (2, n)
+    assert np.isfinite(mastered).all()
+    assert -15.0 <= measure_lufs(mastered, sr=sr) <= -13.0
+    assert float(np.max(np.abs(mastered))) <= 0.84 + 1e-5
+
+    spans = [(0.0, 5.0, "calm"), (5.0, 10.0, "action"), (10.0, 15.0, "somber")]
+    bgm_proc = build_mood_reactive_bgm(None, duration_s=dur_s, mood_spans=spans, sr=sr)
+    assert bgm_proc.shape == (2, n)
+    assert np.isfinite(bgm_proc).all()
+
+    wav_path = tmp_path / "bgm_short.wav"
+    t_s = np.linspace(0.0, 1.0, sr, endpoint=False, dtype=np.float32)
+    tone = (0.25 * np.sin(2.0 * np.pi * 220.0 * t_s) * 32767.0).astype(np.int16)
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(np.column_stack([tone, tone]).ravel().tobytes())
+
+    bgm_file = build_mood_reactive_bgm(wav_path, duration_s=dur_s, mood_spans=spans, sr=sr)
+    assert bgm_file.shape == (2, n)
+    assert np.isfinite(bgm_file).all()
+
+    mixed = master_audio_mix(
+        voice,
+        bgm_proc,
+        sfx_events=[(1.0, "whoosh"), (6.0, "impact")],
+        sr=sr,
+        normalize_voice=True,
+    )
+    assert mixed.shape == (2, n)
+    assert np.isfinite(mixed).all()
+    assert float(np.max(np.abs(mixed))) <= PEAK_LIMIT + 1e-5
+

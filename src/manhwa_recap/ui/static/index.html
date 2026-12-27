@@ -1731,12 +1731,16 @@
             <div class="prompt-box">
               <div class="prompt-actions">
                 <button type="button" id="prep-prompt-btn">Generate Prompt &amp; Contact Sheets</button>
+                <div class="range-row" style="margin:0; gap:6px;">
+                  <label class="field-label" for="chapters-per-prompt" style="margin:0;">Ch / prompt</label>
+                  <input type="number" id="chapters-per-prompt" min="1" max="20" value="3" style="width:62px; min-height:30px; padding:4px 8px; font-family:var(--font-mono); font-size:12px;">
+                </div>
                 <span id="prep-prompt-status" class="inline-note" style="margin:0;">Slices selected chapter(s) with no API key required.</span>
               </div>
 
               <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
                 <div class="prompt-actions">
-                  <select id="prep-chapter-select" aria-label="Prepared chapter" style="max-width:260px;" hidden></select>
+                  <select id="prep-chapter-select" aria-label="Prepared prompt batch or chapter" style="max-width:300px;" hidden></select>
                   <span class="copy-wrap">
                     <button type="button" class="compact copy-button" data-copy-target="prep-prompt-text" aria-label="Copy director prompt">
                       <svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1760,7 +1764,7 @@
               </div>
 
               <div class="field" style="margin-top:4px;">
-                <label class="field-label" for="paste-script-json">Paste JSON returned by Gemini / ChatGPT / Claude (single object or array)</label>
+                <label class="field-label" for="paste-script-json">Paste JSON returned by Gemini / ChatGPT / Claude (single object or batch array)</label>
                 <textarea
                   id="paste-script-json"
                   class="code-input"
@@ -1770,7 +1774,13 @@
               </div>
               <div class="prompt-actions">
                 <button type="button" class="compact" id="save-pasted-script-btn">Validate &amp; Use Script</button>
+                <button type="button" class="compact ghost" id="replace-pasted-script-btn" hidden>Replace All</button>
+                <button type="button" class="compact ghost" id="clear-pasted-script-btn" hidden>Clear Script</button>
                 <span id="pasted-script-status" class="inline-note mono" style="margin:0;">No script validated yet</span>
+              </div>
+              <div id="script-progress-wrap" class="estimate-strip" hidden style="gap:6px 12px;">
+                <span id="script-progress-summary"><strong>0</strong> chapters ready</span>
+                <span class="estimate-meta" id="script-progress-chapters" style="word-break:break-word;"></span>
               </div>
             </div>
           </div>
@@ -1793,6 +1803,7 @@
             <div class="prompt-box">
               <span class="field-label" style="margin:0;">Voiceover script (paste into external TTS, then drop audio below)</span>
               <div class="prompt-actions">
+                <select id="vo-chunk-select" aria-label="Voiceover script chunk" style="max-width:300px;" hidden></select>
                 <span class="copy-wrap">
                   <button type="button" class="compact copy-button" data-copy-target="vo-script-preview" aria-label="Copy voiceover script">
                     <svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1816,8 +1827,8 @@
           </div>
 
           <div class="field span-2">
-            <span class="field-label">Bring-your-own voiceover (MP3 / WAV) — overrides TTS</span>
-            <div class="dropzone" id="byo-dropzone" role="button" tabindex="0" aria-label="Upload voiceover MP3 or WAV">
+            <span class="field-label">Bring-your-own voiceover (1 or more MP3 / WAV / M4A files) — overrides TTS</span>
+            <div class="dropzone" id="byo-dropzone" role="button" tabindex="0" aria-label="Upload one or more voiceover MP3, WAV, or M4A files">
               <div class="dropzone-main">
                 <div class="dropzone-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -1827,12 +1838,19 @@
                   </svg>
                 </div>
                 <div class="dropzone-copy">
-                  <div class="dropzone-title" id="byo-title">Drop narration MP3 or WAV here</div>
-                  <div class="dropzone-sub" id="byo-sub">Aligned automatically to your beat sheet</div>
+                  <div class="dropzone-title" id="byo-title">Drop 1 or more narration audio files here</div>
+                  <div class="dropzone-sub" id="byo-sub">Multiple parts are auto-sorted and joined seamlessly</div>
                 </div>
               </div>
               <button type="button" class="compact ghost" id="byo-clear-btn" hidden>Remove</button>
-              <input type="file" id="byo-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a">
+              <input type="file" id="byo-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a" multiple>
+            </div>
+            <div id="byo-parts-wrap" class="bulk-list-wrap" hidden>
+              <div class="field-head-row">
+                <span class="field-label" id="byo-parts-count" style="margin:0;">0 audio parts</span>
+                <button type="button" class="compact ghost" id="byo-add-part-btn">+ Add Part</button>
+              </div>
+              <div class="bulk-list" id="byo-parts-list"></div>
             </div>
           </div>
 
@@ -2100,7 +2118,9 @@
         previewJobId: null,
         previewOutputPath: null,
         uploadedScriptPath: null,
+        scriptChapterIds: [],
         uploadedAudioPath: null,
+        byoAudioParts: [], // [{ filename, path, size }]
         uploadedBgmPath: null,
         inspectedChapterCount: 0,
         lastSource: null,
@@ -2111,8 +2131,10 @@
         prepOutDir: null,
         combinedPromptText: "",
         preppedChapters: [],
+        preppedBatches: [],
         scriptEstimate: null,
         readableScript: "",
+        voChunks: [],
         isSubmitting: false,
       };
 
@@ -2551,29 +2573,23 @@
         state.prepOutDir = null;
         state.combinedPromptText = "";
         state.preppedChapters = [];
+        state.preppedBatches = [];
         el("prep-result-wrap").hidden = true;
         el("prep-prompt-text").value = "";
         el("prep-chapter-select").innerHTML = "";
         el("prep-chapter-select").hidden = true;
         el("prep-chapter-meta").textContent = "";
+        el("open-sheets-btn").textContent = "Open Contact Sheets";
         el("prep-prompt-status").dataset.tone = "";
         el("prep-prompt-status").textContent = "Slices selected chapter(s) with no API key required.";
 
-        el("paste-script-json").value = "";
-        el("pasted-script-status").dataset.tone = "";
-        el("pasted-script-status").textContent = "No script validated yet";
+        resetScriptState();
 
-        state.uploadedScriptPath = null;
-        state.scriptEstimate = null;
-        state.readableScript = "";
-        el("script-file-label").textContent = "No file selected";
-        el("script-file-label").dataset.tone = "";
-        el("vo-script-wrap").hidden = true;
-        el("vo-script-preview").value = "";
-
+        state.byoAudioParts = [];
         state.uploadedAudioPath = null;
-        el("byo-title").textContent = "Drop narration MP3 or WAV here";
-        el("byo-sub").textContent = "Aligned automatically to your beat sheet";
+        renderByoPartsUI();
+        el("byo-title").textContent = "Drop 1 or more narration audio files here";
+        el("byo-sub").textContent = "Multiple parts are auto-sorted and joined seamlessly";
         el("byo-clear-btn").hidden = true;
 
         syncByoState();
@@ -3016,6 +3032,17 @@
       }
 
       function showPreppedChapter(val) {
+        const openBtn = el("open-sheets-btn");
+        if (typeof val === "string" && val.startsWith("batch:")) {
+          const bIdx = parseInt(val.slice(6), 10) || 0;
+          const batch = state.preppedBatches[bIdx];
+          if (!batch) return;
+          el("prep-prompt-text").value = batch.prompt_text || "";
+          el("prep-chapter-meta").textContent = `${batch.chapter_ids.length} ch · ${batch.panel_count} panels · ${batch.sheet_count} sheets`;
+          openBtn.textContent = "Open Batch Sheets";
+          return;
+        }
+        openBtn.textContent = "Open Contact Sheets";
         if (val === "all") {
           const totalPanels = state.preppedChapters.reduce((sum, c) => sum + (c.panel_count || 0), 0);
           const totalSheets = state.preppedChapters.reduce((sum, c) => sum + (c.sheet_count || 0), 0);
@@ -3030,13 +3057,96 @@
         el("prep-chapter-meta").textContent = `${item.panel_count} panels · ${item.sheet_count} contact sheets`;
       }
 
+      function syncScriptProgressUI() {
+        const ids = state.scriptChapterIds || [];
+        const hasScript = ids.length > 0 && Boolean(state.uploadedScriptPath);
+        el("save-pasted-script-btn").textContent = hasScript ? "Add Batch to Script" : "Validate & Use Script";
+        el("replace-pasted-script-btn").hidden = !hasScript;
+        el("clear-pasted-script-btn").hidden = !hasScript;
+
+        const wrap = el("script-progress-wrap");
+        if (!hasScript) {
+          wrap.hidden = true;
+          return;
+        }
+        wrap.hidden = false;
+        const targetTotal = Math.max(
+          state.preppedChapters.length || 0,
+          getSelectedChapterRange().count || 0
+        );
+        const summary = el("script-progress-summary");
+        summary.innerHTML = "";
+        const strong = document.createElement("strong");
+        if (targetTotal > ids.length) {
+          strong.textContent = `${ids.length} / ${targetTotal}`;
+          summary.append(strong, " chapters ready");
+        } else {
+          strong.textContent = `${ids.length}`;
+          summary.append(strong, ` ${ids.length === 1 ? "chapter" : "chapters"} ready`);
+        }
+        el("script-progress-chapters").textContent = ids.join(", ");
+      }
+
+      function resetScriptState() {
+        el("paste-script-json").value = "";
+        el("pasted-script-status").dataset.tone = "";
+        el("pasted-script-status").textContent = "No script validated yet";
+        state.uploadedScriptPath = null;
+        state.scriptChapterIds = [];
+        state.scriptEstimate = null;
+        state.readableScript = "";
+        state.voChunks = [];
+        el("script-file-label").textContent = "No file selected";
+        el("script-file-label").dataset.tone = "";
+        el("vo-script-wrap").hidden = true;
+        el("vo-script-preview").value = "";
+        el("vo-chunk-select").innerHTML = "";
+        el("vo-chunk-select").hidden = true;
+        syncScriptProgressUI();
+        updateElevenLabsEstimate();
+      }
+
+      function syncVoChunkPreview() {
+        const sel = el("vo-chunk-select");
+        const val = sel.value;
+        if (val && val !== "all" && state.voChunks.length > 1) {
+          const chunk = state.voChunks[parseInt(val, 10) || 0];
+          el("vo-script-preview").value = chunk?.text || "";
+          return;
+        }
+        el("vo-script-preview").value = state.readableScript || "";
+      }
+
       function syncReadableScriptBox() {
         const hasText = Boolean(state.readableScript && state.readableScript.trim());
         el("vo-script-wrap").hidden = !hasText;
-        if (hasText) {
-          el("vo-script-preview").value = state.readableScript;
+        const sel = el("vo-chunk-select");
+        if (!hasText) {
+          sel.innerHTML = "";
+          sel.hidden = true;
+          return;
         }
+        sel.innerHTML = "";
+        if (state.voChunks.length > 1) {
+          state.voChunks.forEach((chunk, idx) => {
+            const opt = document.createElement("option");
+            opt.value = String(idx);
+            opt.textContent = `${chunk.label} (~${chunk.est_duration_min} min · ${chunk.characters.toLocaleString()} chars)`;
+            sel.appendChild(opt);
+          });
+          const allOpt = document.createElement("option");
+          allOpt.value = "all";
+          allOpt.textContent = `All chapters combined (${state.readableScript.trim().length.toLocaleString()} chars)`;
+          sel.appendChild(allOpt);
+          sel.value = "0";
+          sel.hidden = false;
+        } else {
+          sel.hidden = true;
+        }
+        syncVoChunkPreview();
       }
+
+      el("vo-chunk-select").addEventListener("change", syncVoChunkPreview);
 
       el("prep-prompt-btn").addEventListener("click", async () => {
         const source = el("source-uri").value.trim();
@@ -3056,16 +3166,19 @@
           : "Slicing panels and generating adaptive contact sheets…";
         try {
           const range = getSelectedChapterRange();
+          const chPerPrompt = Math.max(1, parseInt(el("chapters-per-prompt").value, 10) || 3);
           const payload = hasBulk
             ? {
                 sources: state.bulkArchives.map((a) => a.path),
                 source_id: "archive",
+                chapters_per_prompt: chPerPrompt,
               }
             : {
                 source,
                 source_id: el("source-type").value || null,
                 chapter_start: range.chapter_start,
                 chapter_end: range.chapter_end,
+                chapters_per_prompt: chPerPrompt,
               };
           const res = await fetch("/api/prep-prompt", {
             method: "POST",
@@ -3077,8 +3190,17 @@
           state.prepOutDir = data.out_dir || null;
           state.combinedPromptText = data.combined_prompt_text || "";
           state.preppedChapters = data.chapters || [];
+          state.preppedBatches = data.batches || [];
           const sel = el("prep-chapter-select");
           sel.innerHTML = "";
+          if (state.preppedBatches.length > 1) {
+            state.preppedBatches.forEach((b, idx) => {
+              const opt = document.createElement("option");
+              opt.value = `batch:${idx}`;
+              opt.textContent = `${b.label} (${b.sheet_count} sheets)`;
+              sel.appendChild(opt);
+            });
+          }
           if (state.preppedChapters.length > 1) {
             const allOpt = document.createElement("option");
             allOpt.value = "all";
@@ -3091,16 +3213,22 @@
             opt.textContent = ch.chapter_id;
             sel.appendChild(opt);
           });
-          sel.hidden = state.preppedChapters.length <= 1;
+          sel.hidden = sel.options.length <= 1;
           el("prep-result-wrap").hidden = state.preppedChapters.length === 0;
-          if (state.preppedChapters.length > 1) {
+          if (state.preppedBatches.length > 1) {
+            sel.value = "batch:0";
+            showPreppedChapter("batch:0");
+          } else if (state.preppedChapters.length > 1) {
             sel.value = "all";
             showPreppedChapter("all");
           } else if (state.preppedChapters.length === 1) {
             showPreppedChapter("0");
           }
           status.dataset.tone = "ok";
-          status.textContent = `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets.`;
+          status.textContent = state.preppedBatches.length > 1
+            ? `Prepared ${state.preppedChapters.length} chapters in ${state.preppedBatches.length} batches. Copy Batch 1, paste response below, then advance.`
+            : `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets.`;
+          syncScriptProgressUI();
         } catch (err) {
           status.dataset.tone = "error";
           status.textContent = err.message;
@@ -3115,9 +3243,14 @@
 
       el("open-sheets-btn").addEventListener("click", async () => {
         const val = el("prep-chapter-select").value;
-        const targetPath = val === "all"
-          ? state.prepOutDir
-          : state.preppedChapters[parseInt(val, 10) || 0]?.sheets_dir;
+        let targetPath = null;
+        if (typeof val === "string" && val.startsWith("batch:")) {
+          targetPath = state.preppedBatches[parseInt(val.slice(6), 10) || 0]?.sheets_dir;
+        } else if (val === "all") {
+          targetPath = state.prepOutDir;
+        } else {
+          targetPath = state.preppedChapters[parseInt(val, 10) || 0]?.sheets_dir;
+        }
         if (!targetPath) return;
         try {
           await fetch("/api/open-folder", {
@@ -3131,19 +3264,31 @@
       });
 
       el("download-vo-script-btn").addEventListener("click", () => {
-        if (!state.readableScript) return;
-        const blob = new Blob([state.readableScript], { type: "text/plain;charset=utf-8" });
+        const sel = el("vo-chunk-select");
+        const val = sel.value;
+        let text = state.readableScript;
+        let fname = "script.txt";
+        if (val && val !== "all" && state.voChunks.length > 1) {
+          const idx = parseInt(val, 10) || 0;
+          const chunk = state.voChunks[idx];
+          if (chunk) {
+            text = chunk.text || "";
+            fname = `script_part${chunk.index}.txt`;
+          }
+        }
+        if (!text) return;
+        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = "script.txt";
+        a.download = fname;
         document.body.appendChild(a);
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
       });
 
-      el("save-pasted-script-btn").addEventListener("click", async () => {
+      async function submitPastedScript(modeOverride = null) {
         const raw = el("paste-script-json").value.trim();
         const status = el("pasted-script-status");
         if (!raw) {
@@ -3151,35 +3296,77 @@
           status.textContent = "Paste JSON first.";
           return;
         }
+        const effectiveMode = modeOverride || (state.uploadedScriptPath ? "append" : "replace");
         status.dataset.tone = "";
-        status.textContent = "Validating…";
+        status.textContent = effectiveMode === "append" ? "Merging batch…" : "Validating…";
         try {
+          const chPerChunk = Math.max(1, parseInt(el("chapters-per-prompt").value, 10) || 3);
           const res = await fetch("/api/save-script", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               raw_json: raw,
               pronunciations: collectPronunciations(),
+              mode: effectiveMode,
+              existing_script_path: effectiveMode === "append" ? state.uploadedScriptPath : null,
+              vo_chapters_per_chunk: chPerChunk,
             }),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || `Validation failed (${res.status})`);
           state.uploadedScriptPath = data.path;
+          state.scriptChapterIds = data.chapter_ids || [];
           state.scriptEstimate = data.estimate || null;
           state.readableScript = data.readable_script || "";
+          state.voChunks = data.vo_chunks || [];
           syncReadableScriptBox();
+          syncScriptProgressUI();
+
+          const added = data.added_count || 0;
+          const replaced = data.replaced_count || 0;
+          const deltaLabel = effectiveMode === "append"
+            ? ` (+${added} added${replaced ? `, ${replaced} updated` : ""})`
+            : "";
           status.dataset.tone = "ok";
-          status.textContent = `Ready · ${(data.chapter_ids || []).length} ch · ${data.estimate?.beats || 0} beats · ${(data.estimate?.characters || 0).toLocaleString()} chars`;
+          status.textContent = `Ready · ${state.scriptChapterIds.length} ch${deltaLabel} · ${data.estimate?.beats || 0} beats · ${(data.estimate?.characters || 0).toLocaleString()} chars`;
           updateElevenLabsEstimate();
+
+          if (effectiveMode === "append") {
+            el("paste-script-json").value = "";
+            const sel = el("prep-chapter-select");
+            if (sel.value && sel.value.startsWith("batch:")) {
+              const curIdx = parseInt(sel.value.slice(6), 10) || 0;
+              if (curIdx + 1 < state.preppedBatches.length) {
+                const nextVal = `batch:${curIdx + 1}`;
+                sel.value = nextVal;
+                showPreppedChapter(nextVal);
+                showToast(`Merged batch — switched prompt to ${state.preppedBatches[curIdx + 1].label}.`, "ok");
+                return;
+              }
+            }
+            showToast(`Merged script · ${state.scriptChapterIds.length} chapters ready.`, "ok");
+          } else {
+            el("paste-script-json").value = "";
+            if (state.preppedBatches.length > 1) {
+              const sel = el("prep-chapter-select");
+              if (sel.value === "batch:0") {
+                sel.value = "batch:1";
+                showPreppedChapter("batch:1");
+              }
+            }
+          }
         } catch (err) {
-          state.uploadedScriptPath = null;
-          state.scriptEstimate = null;
-          state.readableScript = "";
-          syncReadableScriptBox();
           status.dataset.tone = "error";
           status.textContent = err.message;
           updateElevenLabsEstimate();
         }
+      }
+
+      el("save-pasted-script-btn").addEventListener("click", () => submitPastedScript(null));
+      el("replace-pasted-script-btn").addEventListener("click", () => submitPastedScript("replace"));
+      el("clear-pasted-script-btn").addEventListener("click", () => {
+        resetScriptState();
+        showToast("Cleared accumulated script.", "ok");
       });
 
       el("script-upload-btn").addEventListener("click", () => el("script-file-input").click());
@@ -3203,57 +3390,166 @@
           });
           if (estRes.ok) {
             const estData = await estRes.json();
+            state.scriptChapterIds = estData.chapter_ids || [];
             state.scriptEstimate = estData.estimate || null;
             state.readableScript = estData.readable_script || "";
+            state.voChunks = estData.vo_chunks || [];
             syncReadableScriptBox();
+            syncScriptProgressUI();
             updateElevenLabsEstimate();
           }
         } catch (err) {
-          state.uploadedScriptPath = null;
-          state.scriptEstimate = null;
-          state.readableScript = "";
-          syncReadableScriptBox();
+          resetScriptState();
           lbl.textContent = err.message;
           lbl.dataset.tone = "error";
-          updateElevenLabsEstimate();
         }
         e.target.value = "";
       });
 
-      // BYO voiceover drag & drop
+      // BYO voiceover drag & drop (single file or multi-part auto-join)
       const byoDropzone = el("byo-dropzone");
       const byoInput = el("byo-file-input");
       const byoTitle = el("byo-title");
       const byoSub = el("byo-sub");
       const byoClear = el("byo-clear-btn");
 
-      async function handleByoFile(file) {
-        if (!file) return;
-        byoTitle.textContent = `Uploading ${file.name}…`;
-        byoSub.textContent = "Validating audio file";
-        try {
-          const out = await uploadFile(file, "audio");
-          state.uploadedAudioPath = out.path;
-          byoTitle.textContent = out.filename;
+      function renderByoPartsUI() {
+        const wrap = el("byo-parts-wrap");
+        const list = el("byo-parts-list");
+        const count = el("byo-parts-count");
+        if (state.byoAudioParts.length < 2) {
+          wrap.hidden = true;
+          list.innerHTML = "";
+          return;
+        }
+        wrap.hidden = false;
+        count.textContent = `${state.byoAudioParts.length} audio parts (joined in order)`;
+        list.innerHTML = "";
+        state.byoAudioParts.forEach((part, idx) => {
+          const row = document.createElement("div");
+          row.className = "bulk-item";
+
+          const name = document.createElement("span");
+          name.className = "bulk-item-name";
+          name.textContent = `${idx + 1}. ${part.filename}`;
+          name.title = part.path;
+
+          const right = document.createElement("div");
+          right.style.display = "flex";
+          right.style.alignItems = "center";
+          right.style.gap = "8px";
+          right.style.flexShrink = "0";
+
+          const size = document.createElement("span");
+          size.className = "bulk-item-meta";
+          size.textContent = formatBytes(part.size);
+
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "compact ghost icon-btn";
+          rm.setAttribute("aria-label", `Remove audio part ${part.filename}`);
+          rm.textContent = "×";
+          rm.addEventListener("click", async () => {
+            state.byoAudioParts.splice(idx, 1);
+            await syncJoinedByoAudio();
+          });
+
+          right.append(size, rm);
+          row.append(name, right);
+          list.appendChild(row);
+        });
+      }
+
+      async function syncJoinedByoAudio() {
+        renderByoPartsUI();
+        if (state.byoAudioParts.length === 0) {
+          state.uploadedAudioPath = null;
+          byoTitle.textContent = "Drop 1 or more narration audio files here";
+          byoSub.textContent = "Multiple parts are auto-sorted and joined seamlessly";
+          byoClear.hidden = true;
+          syncByoState();
+          return;
+        }
+        if (state.byoAudioParts.length === 1) {
+          const single = state.byoAudioParts[0];
+          state.uploadedAudioPath = single.path;
+          byoTitle.textContent = single.filename;
           byoSub.textContent = "Ready — will align with faster-whisper";
           byoClear.hidden = false;
           syncByoState();
+          return;
+        }
+        byoTitle.textContent = `Joining ${state.byoAudioParts.length} audio parts…`;
+        byoSub.textContent = "Trimming dead air and stitching into one WAV";
+        byoClear.hidden = false;
+        try {
+          const res = await fetch("/api/join-audio", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              audio_paths: state.byoAudioParts.map((p) => p.path),
+              gap_s: 0.25,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Audio join failed (${res.status})`);
+          state.uploadedAudioPath = data.path;
+          byoTitle.textContent = `${data.part_count} parts joined (${formatDuration(data.duration_s)})`;
+          byoSub.textContent = `${data.filename} — ready for faster-whisper alignment`;
+          syncByoState();
         } catch (err) {
           state.uploadedAudioPath = null;
-          byoTitle.textContent = "Upload failed";
+          byoTitle.textContent = "Join failed";
           byoSub.textContent = err.message;
-          byoClear.hidden = true;
           syncByoState();
         }
       }
 
+      async function handleByoFiles(fileList, { append = false } = {}) {
+        const files = Array.from(fileList || []).filter((f) => /\.(mp3|wav|ogg|flac|m4a)$/i.test(f.name));
+        if (files.length === 0) {
+          showToast("Choose one or more .mp3, .wav, .ogg, .flac, or .m4a files.", "error");
+          return;
+        }
+        files.sort((a, b) => naturalCollator.compare(a.name, b.name));
+        byoTitle.textContent = files.length === 1
+          ? `Uploading ${files[0].name}…`
+          : `Uploading ${files.length} audio parts…`;
+        byoSub.textContent = "Validating audio file(s)";
+        const uploaded = [];
+        try {
+          for (const file of files) {
+            const out = await uploadFile(file, "audio");
+            uploaded.push({ filename: out.filename, path: out.path, size: out.size });
+          }
+        } catch (err) {
+          byoTitle.textContent = "Upload failed";
+          byoSub.textContent = err.message;
+          return;
+        }
+        if (append && state.byoAudioParts.length > 0) {
+          state.byoAudioParts = [...state.byoAudioParts, ...uploaded];
+        } else {
+          state.byoAudioParts = uploaded;
+        }
+        state.byoAudioParts.sort((a, b) => naturalCollator.compare(a.filename, b.filename));
+        await syncJoinedByoAudio();
+      }
+
+      let byoAppendMode = false;
+      el("byo-add-part-btn").addEventListener("click", () => {
+        byoAppendMode = true;
+        byoInput.click();
+      });
       byoDropzone.addEventListener("click", (e) => {
         if (e.target === byoClear) return;
+        byoAppendMode = state.byoAudioParts.length > 0;
         byoInput.click();
       });
       byoDropzone.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          byoAppendMode = state.byoAudioParts.length > 0;
           byoInput.click();
         }
       });
@@ -3267,21 +3563,21 @@
       byoDropzone.addEventListener("drop", (e) => {
         e.preventDefault();
         delete byoDropzone.dataset.dragover;
-        const file = e.dataTransfer?.files?.[0];
-        if (file) handleByoFile(file);
+        if (e.dataTransfer?.files?.length) {
+          handleByoFiles(e.dataTransfer.files, { append: state.byoAudioParts.length > 0 });
+        }
       });
       byoInput.addEventListener("change", (e) => {
-        const file = e.target.files?.[0];
-        if (file) handleByoFile(file);
+        if (e.target.files?.length) {
+          handleByoFiles(e.target.files, { append: byoAppendMode });
+        }
+        byoAppendMode = false;
         e.target.value = "";
       });
       byoClear.addEventListener("click", (e) => {
         e.stopPropagation();
-        state.uploadedAudioPath = null;
-        byoTitle.textContent = "Drop narration MP3 or WAV here";
-        byoSub.textContent = "Aligned automatically to your beat sheet";
-        byoClear.hidden = true;
-        syncByoState();
+        state.byoAudioParts = [];
+        syncJoinedByoAudio();
       });
 
       // BGM picker
@@ -3716,6 +4012,14 @@
               openBtn.addEventListener("click", () => openFolderForJob(job.job_id));
               actions.append(prevBtn, openBtn);
             }
+            if ((job.status === "error" || job.status === "cancelled") && job.can_retry !== false) {
+              const retryBtn = document.createElement("button");
+              retryBtn.type = "button";
+              retryBtn.className = "compact";
+              retryBtn.textContent = "Retry";
+              retryBtn.addEventListener("click", () => retryJob(job.job_id));
+              actions.appendChild(retryBtn);
+            }
             const dismissBtn = document.createElement("button");
             dismissBtn.type = "button";
             dismissBtn.className = "compact ghost";
@@ -3751,6 +4055,18 @@
           await refreshQueue();
         } catch (err) {
           showToast(err.message || "Could not cancel job.", "error");
+        }
+      }
+
+      async function retryJob(jobId) {
+        try {
+          const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || "Could not retry job.");
+          showToast(`Re-queued "${data.label || jobId}" with checkpoints enabled.`, "ok");
+          await refreshQueue();
+        } catch (err) {
+          showToast(err.message || "Could not retry job.", "error");
         }
       }
 

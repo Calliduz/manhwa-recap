@@ -216,6 +216,51 @@ def test_build_timeline_weights_overlap_and_overrides():
     assert segs[2].sfx == ["slash"] and segs[2].vfx == "none" and segs[2].camera == "punch_in"
 
 
+def test_build_timeline_skips_unknown_panel_ids_and_preserves_timing():
+    panels = [
+        PanelInfo(id="009_07", path="009_07.jpg", width=800, height=1000),
+        PanelInfo(id="009_08", path="009_08.jpg", width=800, height=1000),
+    ]
+    manifest = PanelManifest(chapter_id="Chapter_11", panels=panels)
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="Chapter_11",
+        beats=[
+            Beat(
+                id="b01",
+                panels=["009_07", "009_08", "009_09"],
+                text="Two real panels and one hallucinated ID.",
+                mood="action",
+                sfx=["whoosh"],
+            ),
+            Beat(
+                id="b02",
+                panels=["999_99"],
+                text="All unknown panel IDs.",
+                mood="calm",
+            ),
+        ],
+    )
+    segs = build_timeline(
+        bs,
+        manifest,
+        [("b01", 0.0, 6.0), ("b02", 6.0, 3.0)],
+        fps=24,
+        trans_frames=6,
+        min_panel_frames=24,
+    )
+    assert all(seg.panel_path for seg in segs)
+    assert [(s.beat_id, s.panel_id) for s in segs] == [
+        ("b01", "009_07"),
+        ("b01", "009_08"),
+        ("b02", "009_08"),
+    ]
+    assert segs[0].sfx == ["whoosh"]
+    assert segs[1].sfx == []
+    assert segs[-1].start_frame + segs[-1].n_frames == 216
+
+
+
 def test_decode_audio_stereo_44k_trims_silence_and_resamples(tmp_path: Path):
     wav_path = tmp_path / "tone.wav"
     wav_path.write_bytes(

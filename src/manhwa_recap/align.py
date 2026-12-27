@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+import logging
 from pathlib import Path
 import re
 
@@ -15,6 +16,8 @@ from manhwa_recap.models import (
     TimelineSegment,
     WordTiming,
 )
+
+logger = logging.getLogger(__name__)
 
 _NORM_TOKEN_RE = re.compile(r"[^a-z0-9']+")
 _STOPWORDS: frozenset[str] = frozenset(
@@ -359,7 +362,11 @@ def build_timeline(
     Consecutive segments overlap by exactly ``trans_frames`` frames (clamped to neighbor
     slot lengths when necessary) so the final segment ends strictly on ``round(end_s * fps)``.
     """
-    panel_map = {panel.id: panel for panel in manifest.panels}
+    panel_map = {panel.id: panel for panel in manifest.panels if panel.path}
+    last_valid_panel: PanelInfo | None = next(
+        (panel for panel in manifest.panels if panel.path),
+        None,
+    )
     dur_map = {bid: (float(start_s), float(dur_s)) for bid, start_s, dur_s in beat_durations}
 
     pending: list[tuple[TimelineSegment, int]] = []  # (segment, non_overlap_slot_len)
@@ -375,12 +382,35 @@ def build_timeline(
         effective_start = max(beat_start_f, cursor_frame) if pending else beat_start_f
         total_frames = max(0, beat_end_f - effective_start)
 
-        panels = [panel_map.get(pid) for pid in beat.panels]
-        weights = [_panel_weight(p) for p in panels]
+        valid_pairs: list[tuple[str, PanelInfo]] = []
+        for pid in beat.panels:
+            pinfo = panel_map.get(pid)
+            if pinfo is None:
+                logger.warning(
+                    "Skipping unknown panel ID '%s' in beat '%s' of chapter '%s'.",
+                    pid,
+                    beat.id,
+                    manifest.chapter_id,
+                )
+            else:
+                valid_pairs.append((pid, pinfo))
+
+        if not valid_pairs:
+            if last_valid_panel is None:
+                continue
+            logger.warning(
+                "Beat '%s' in chapter '%s' has no valid panel IDs; holding '%s'.",
+                beat.id,
+                manifest.chapter_id,
+                last_valid_panel.id,
+            )
+            valid_pairs = [(last_valid_panel.id, last_valid_panel)]
+
+        weights = [_panel_weight(pinfo) for _, pinfo in valid_pairs]
         slot_lengths = _allocate_slot_lengths(total_frames, weights, min_panel_frames)
 
         cur_frame = effective_start
-        for p_idx, (pid, pinfo, slot_len) in enumerate(zip(beat.panels, panels, slot_lengths)):
+        for p_idx, ((pid, pinfo), slot_len) in enumerate(zip(valid_pairs, slot_lengths)):
             override = beat.panel_overrides.get(pid)
             camera = (
                 override.camera
@@ -407,12 +437,13 @@ def build_timeline(
                 camera=camera,
                 vfx=vfx,
                 sfx=sfx,
-                is_card=pinfo.is_card if pinfo is not None else False,
-                panel_path=pinfo.path if pinfo is not None else "",
-                width=pinfo.width if pinfo is not None else 0,
-                height=pinfo.height if pinfo is not None else 0,
+                is_card=pinfo.is_card,
+                panel_path=pinfo.path,
+                width=pinfo.width,
+                height=pinfo.height,
             )
             pending.append((seg, slot_len))
+            last_valid_panel = pinfo
             cur_frame += slot_len
         cursor_frame = cur_frame
 

@@ -19,10 +19,12 @@ import time
 from typing import Any, Literal
 from urllib.parse import unquote
 import uuid
+import wave
 import webbrowser
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+import numpy as np
 from pydantic import BaseModel, Field
 
 from manhwa_recap.config import (
@@ -37,6 +39,7 @@ from manhwa_recap.config import (
 from manhwa_recap.director import (
     _extract_json_text,
     build_readable_script,
+    chunk_readable_script,
     export_combined_director_prompt,
     export_director_prompt,
 )
@@ -44,7 +47,12 @@ from manhwa_recap.models import BeatSheet, RenderConfig
 from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent, run_pipeline
 from manhwa_recap.slicer import slice_chapter
 from manhwa_recap.sources import SourceRegistry
-from manhwa_recap.tts import estimate_tts_usage, list_voices
+from manhwa_recap.tts import (
+    SAMPLE_RATE,
+    decode_audio_stereo_44k,
+    estimate_tts_usage,
+    list_voices,
+)
 from pydantic import ValidationError
 
 KNOWN_SECRET_KEYS: tuple[str, ...] = (
@@ -155,6 +163,7 @@ class PrepPromptRequest(BaseModel):
     source_id: str | None = None
     chapter_start: int | None = Field(default=None, ge=1)
     chapter_end: int | None = Field(default=None, ge=1)
+    chapters_per_prompt: int | None = Field(default=None, ge=1)
 
 
 class SaveScriptRequest(BaseModel):
@@ -162,6 +171,16 @@ class SaveScriptRequest(BaseModel):
 
     raw_json: str
     pronunciations: dict[str, str] | None = None
+    existing_script_path: str | None = None
+    mode: Literal["replace", "append"] = "replace"
+    vo_chapters_per_chunk: int = Field(default=3, ge=1)
+
+
+class JoinAudioRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/join-audio``."""
+
+    audio_paths: list[str]
+    gap_s: float = Field(default=0.25, ge=0.0, le=3.0)
 
 
 class EstimateScriptRequest(BaseModel):
@@ -199,6 +218,7 @@ class RenderJob:
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     done: bool = False
+    request_config: RenderConfig | None = None
 
     def push_event(self, payload: dict[str, Any], *, terminal: bool = False) -> None:
         with self.lock:
@@ -254,6 +274,11 @@ class RenderJob:
                 "error": self.error,
                 "queue_position": queue_position,
                 "done": self.done,
+                "can_retry": bool(
+                    self.done
+                    and self.request_config is not None
+                    and self.status in {"error", "cancelled"}
+                ),
                 "created_at": self.created_at,
                 "finished_at": self.finished_at,
             }
@@ -313,6 +338,29 @@ def _parse_beat_sheets_payload(parsed: Any) -> list[BeatSheet]:
     if isinstance(parsed, list) and parsed:
         return [BeatSheet.model_validate(item) for item in parsed]
     raise ValueError("JSON must be a BeatSheet object or a non-empty array of BeatSheet objects.")
+
+
+def _merge_beat_sheets(
+    existing: list[BeatSheet],
+    incoming: list[BeatSheet],
+) -> tuple[list[BeatSheet], int, int]:
+    """Merge incoming BeatSheets into existing ones, replacing duplicates by chapter_id."""
+    merged = list(existing)
+    index_by_key: dict[str, int] = {
+        s.chapter_id.strip().lower(): idx for idx, s in enumerate(merged)
+    }
+    added = 0
+    replaced = 0
+    for sheet in incoming:
+        key = sheet.chapter_id.strip().lower()
+        if key in index_by_key:
+            merged[index_by_key[key]] = sheet
+            replaced += 1
+        else:
+            index_by_key[key] = len(merged)
+            merged.append(sheet)
+            added += 1
+    return merged, added, replaced
 
 
 def _clean_pronunciations(raw: dict[str, str] | None) -> dict[str, str] | None:
@@ -586,10 +634,11 @@ def create_app() -> FastAPI:
             )
         except Exception as exc:
             elapsed = round(time.monotonic() - job.started_at, 2)
+            err_msg = str(exc) or type(exc).__name__
             job.push_event(
                 {
                     "stage": "error",
-                    "message": str(exc) or "Render failed.",
+                    "message": err_msg,
                     "current": 0,
                     "total": 0,
                     "chapter_id": "",
@@ -597,7 +646,7 @@ def create_app() -> FastAPI:
                     "eta_s": None,
                     "status": "error",
                     "output_path": None,
-                    "error": str(exc),
+                    "error": err_msg,
                 },
                 terminal=True,
             )
@@ -699,18 +748,12 @@ def create_app() -> FastAPI:
             resume=req.resume,
         )
 
-    def _enqueue_single(
-        req: RenderRequest,
+    def _enqueue_config(
+        cfg: RenderConfig,
         *,
-        label_override: str | None = None,
-        output_override: str | None = None,
+        label: str,
     ) -> tuple[RenderJob, int]:
         job_id = uuid.uuid4().hex[:12]
-        cfg = _build_render_config(req, job_id, output_override=output_override)
-        label = (
-            (label_override or req.label or "").strip()
-            or _default_job_label(cfg.source, cfg.chapter_start, cfg.chapter_end)
-        )
         job = RenderJob(
             job_id=job_id,
             label=label,
@@ -719,6 +762,7 @@ def create_app() -> FastAPI:
             fast=cfg.fast,
             chapter_start=cfg.chapter_start,
             chapter_end=cfg.chapter_end,
+            request_config=cfg,
         )
         with jobs_lock:
             jobs[job_id] = job
@@ -743,6 +787,20 @@ def create_app() -> FastAPI:
             _ensure_worker_locked()
             job_queue.put((job, cfg))
         return job, queued_pos
+
+    def _enqueue_single(
+        req: RenderRequest,
+        *,
+        label_override: str | None = None,
+        output_override: str | None = None,
+    ) -> tuple[RenderJob, int]:
+        job_id = uuid.uuid4().hex[:12]
+        cfg = _build_render_config(req, job_id, output_override=output_override)
+        label = (
+            (label_override or req.label or "").strip()
+            or _default_job_label(cfg.source, cfg.chapter_start, cfg.chapter_end)
+        )
+        return _enqueue_config(cfg, label=label)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -973,11 +1031,102 @@ def create_app() -> FastAPI:
             combined_path = out_dir / "director_prompt.txt"
             combined_text = ""
 
+        batches: list[dict[str, Any]] = []
+        if manifest_pairs:
+            chunk_size = (
+                max(1, int(req.chapters_per_prompt))
+                if req.chapters_per_prompt is not None
+                else max(1, len(manifest_pairs))
+            )
+            batch_slices = [
+                manifest_pairs[i : i + chunk_size]
+                for i in range(0, len(manifest_pairs), chunk_size)
+            ]
+            batch_total = len(batch_slices)
+            for b_idx, slice_pairs in enumerate(batch_slices, start=1):
+                batch_dir = out_dir / f"batch_{b_idx:02d}"
+                batch_sheets_dir = batch_dir / "sheets"
+                batch_sheets_dir.mkdir(parents=True, exist_ok=True)
+                flat_sheet_names: dict[str, list[str]] = {}
+                batch_chapter_ids: list[str] = []
+                batch_panel_count = 0
+                batch_sheet_count = 0
+                for local_idx, (slug, manifest) in enumerate(slice_pairs, start=1):
+                    batch_chapter_ids.append(manifest.chapter_id)
+                    batch_panel_count += len(manifest.panels)
+                    names_for_slug: list[str] = []
+                    for sheet in manifest.sheets:
+                        src_sheet = Path(sheet)
+                        flat_name = f"{local_idx:02d}_{slug}_{src_sheet.name}"
+                        dest_sheet = batch_sheets_dir / flat_name
+                        if not dest_sheet.exists():
+                            try:
+                                os.link(src_sheet, dest_sheet)
+                            except OSError:
+                                shutil.copy2(src_sheet, dest_sheet)
+                        names_for_slug.append(flat_name)
+                        batch_sheet_count += 1
+                    flat_sheet_names[slug] = names_for_slug
+
+                if len(slice_pairs) > 1:
+                    b_prompt_path = export_combined_director_prompt(
+                        slice_pairs,
+                        batch_dir,
+                        series_context=series_ctx,
+                        batch_index=b_idx,
+                        batch_total=batch_total,
+                        flat_sheet_names=flat_sheet_names,
+                    )
+                else:
+                    solo_slug, solo_manifest = slice_pairs[0]
+                    solo_note = ""
+                    if batch_total > 1:
+                        if b_idx == 1:
+                            solo_note = (
+                                f"Batch 1 of {batch_total}. Open Beat 1 with a 3-second hook "
+                                "and end `chapter_recap` with a concise summary for Batch 2."
+                            )
+                        else:
+                            solo_note = (
+                                f"Batch {b_idx} of {batch_total}. Continue seamlessly from "
+                                f"Batch {b_idx - 1}'s final `chapter_recap` without re-introducing "
+                                "the story from scratch."
+                            )
+                    b_prompt_path = export_director_prompt(
+                        solo_manifest,
+                        batch_dir,
+                        series_context=series_ctx,
+                        sheet_refs=[f"sheets/{n}" for n in flat_sheet_names[solo_slug]],
+                        batch_note=solo_note,
+                    )
+
+                b_prompt_text = b_prompt_path.read_text(encoding="utf-8")
+                if len(batch_chapter_ids) == 1:
+                    b_label = f"Batch {b_idx}: {batch_chapter_ids[0]}"
+                else:
+                    b_label = (
+                        f"Batch {b_idx}: {batch_chapter_ids[0]} – {batch_chapter_ids[-1]} "
+                        f"({len(batch_chapter_ids)} ch)"
+                    )
+                batches.append(
+                    {
+                        "index": b_idx,
+                        "label": b_label,
+                        "chapter_ids": batch_chapter_ids,
+                        "panel_count": batch_panel_count,
+                        "sheet_count": batch_sheet_count,
+                        "sheets_dir": str(batch_sheets_dir.resolve()),
+                        "prompt_path": str(b_prompt_path.resolve()),
+                        "prompt_text": b_prompt_text,
+                    }
+                )
+
         return {
             "out_dir": str(out_dir.resolve()),
             "combined_prompt_path": str(combined_path.resolve()),
             "combined_prompt_text": combined_text,
             "chapters": results,
+            "batches": batches,
         }
 
     @app.post("/api/save-script")
@@ -988,7 +1137,7 @@ def create_app() -> FastAPI:
         json_text = _extract_json_text(raw)
         try:
             parsed = json.loads(json_text)
-            sheets = _parse_beat_sheets_payload(parsed)
+            incoming_sheets = _parse_beat_sheets_payload(parsed)
         except json.JSONDecodeError as exc:
             raise HTTPException(
                 status_code=400,
@@ -996,6 +1145,31 @@ def create_app() -> FastAPI:
             ) from exc
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=f"Invalid BeatSheet JSON: {exc}") from exc
+
+        added_count = len(incoming_sheets)
+        replaced_count = 0
+        sheets = incoming_sheets
+        if req.mode == "append" and req.existing_script_path:
+            existing_raw = req.existing_script_path.strip()
+            if not existing_raw or "\x00" in existing_raw:
+                raise HTTPException(status_code=400, detail="Invalid existing script path.")
+            if ".." in existing_raw.replace("\\", "/").split("/"):
+                raise HTTPException(status_code=400, detail="Path traversal is not allowed.")
+            existing_target = Path(existing_raw).expanduser().resolve()
+            if not existing_target.is_file() or existing_target.suffix.lower() != ".json":
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Existing script JSON file not found: {existing_target}",
+                )
+            try:
+                existing_parsed = json.loads(existing_target.read_text(encoding="utf-8"))
+                existing_sheets = _parse_beat_sheets_payload(existing_parsed)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Could not parse existing script JSON: {exc}",
+                ) from exc
+            sheets, added_count, replaced_count = _merge_beat_sheets(existing_sheets, incoming_sheets)
 
         upload_dir = _upload_root()
         filename = f"pasted_{uuid.uuid4().hex[:10]}_beats.json"
@@ -1005,12 +1179,83 @@ def create_app() -> FastAPI:
         clean_pron = _clean_pronunciations(req.pronunciations)
         est = estimate_tts_usage(sheets, pronunciations=clean_pron)
         readable_script = build_readable_script(sheets, pronunciations=clean_pron)
+        vo_chunks = chunk_readable_script(
+            sheets,
+            pronunciations=clean_pron,
+            chapters_per_chunk=req.vo_chapters_per_chunk,
+        )
         return {
             "path": str(dest),
             "filename": filename,
             "chapter_ids": [s.chapter_id for s in sheets],
+            "added_count": added_count,
+            "replaced_count": replaced_count,
             "estimate": est,
             "readable_script": readable_script,
+            "vo_chunks": vo_chunks,
+        }
+
+    @app.post("/api/join-audio")
+    def join_audio(req: JoinAudioRequest) -> dict[str, Any]:
+        if not req.audio_paths:
+            raise HTTPException(status_code=400, detail="Provide at least one audio file path.")
+
+        upload_dir = _upload_root()
+        allowed_exts = UPLOAD_EXTENSIONS_BY_KIND["audio"]
+        resolved_paths: list[Path] = []
+        for raw_p in req.audio_paths:
+            cleaned = (raw_p or "").strip()
+            if not cleaned or "\x00" in cleaned:
+                raise HTTPException(status_code=400, detail="Invalid audio file path.")
+            if ".." in cleaned.replace("\\", "/").split("/"):
+                raise HTTPException(status_code=400, detail="Path traversal is not allowed.")
+            target = Path(cleaned).expanduser().resolve()
+            if target.parent != upload_dir:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Audio files must reside inside the studio upload directory.",
+                )
+            if not target.is_file() or target.suffix.lower() not in allowed_exts:
+                raise HTTPException(status_code=400, detail=f"Invalid or missing audio file: {target.name}")
+            resolved_paths.append(target)
+
+        clips: list[np.ndarray] = []
+        gap_samples = int(round(req.gap_s * SAMPLE_RATE))
+        gap_pcm = np.zeros((2, gap_samples), dtype=np.float32) if gap_samples > 0 else None
+
+        for p in resolved_paths:
+            try:
+                pcm, _ = decode_audio_stereo_44k(p, trim_silence=True)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Failed to decode audio '{p.name}': {exc}") from exc
+            if pcm.shape[1] == 0:
+                continue
+            if clips and gap_pcm is not None:
+                clips.append(gap_pcm)
+            clips.append(pcm)
+
+        if not clips:
+            raise HTTPException(status_code=400, detail="All selected audio files were empty.")
+
+        joined = np.ascontiguousarray(np.concatenate(clips, axis=1), dtype=np.float32)
+        clipped = np.clip(joined, -1.0, 1.0)
+        interleaved_i16 = np.round(clipped.T * 32767.0).astype("<i2")
+
+        filename = f"joined_{uuid.uuid4().hex[:10]}.wav"
+        dest = (upload_dir / filename).resolve()
+        tmp_dest = dest.with_suffix(".wav.tmp")
+        with wave.open(str(tmp_dest), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(SAMPLE_RATE)
+            wf.writeframes(interleaved_i16.tobytes())
+        os.replace(tmp_dest, dest)
+
+        return {
+            "path": str(dest),
+            "filename": filename,
+            "duration_s": round(joined.shape[1] / float(SAMPLE_RATE), 2),
+            "part_count": len(resolved_paths),
         }
 
     @app.post("/api/estimate-script")
@@ -1031,10 +1276,12 @@ def create_app() -> FastAPI:
         clean_pron = _clean_pronunciations(req.pronunciations)
         est = estimate_tts_usage(sheets, pronunciations=clean_pron)
         readable_script = build_readable_script(sheets, pronunciations=clean_pron)
+        vo_chunks = chunk_readable_script(sheets, pronunciations=clean_pron)
         return {
             "chapter_ids": [s.chapter_id for s in sheets],
             "estimate": est,
             "readable_script": readable_script,
+            "vo_chunks": vo_chunks,
         }
 
     @app.post("/api/render", status_code=202)
@@ -1313,6 +1560,32 @@ def create_app() -> FastAPI:
             )
             return {"job_id": job_id, "status": "cancelled"}
         return {"job_id": job_id, "status": "cancelling"}
+
+    @app.post("/api/jobs/{job_id}/retry", status_code=202)
+    def retry_job(job_id: str) -> dict[str, Any]:
+        job = _get_job(job_id)
+        with job.lock:
+            is_done = job.done
+            base_cfg = job.request_config
+            label = job.label
+        if not is_done:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot retry a job that is still queued or running.",
+            )
+        if base_cfg is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Job configuration is unavailable for retry.",
+            )
+        retry_cfg = base_cfg.model_copy(update={"resume": True})
+        new_job, pos = _enqueue_config(retry_cfg, label=label)
+        return {
+            "job_id": new_job.job_id,
+            "status": "queued",
+            "label": new_job.label,
+            "queue_position": pos,
+        }
 
     @app.get("/api/jobs/{job_id}/video")
     def get_job_video(job_id: str) -> FileResponse:

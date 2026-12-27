@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Render cancelled.", file=sys.stderr)
         return 130
     except Exception as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {exc or type(exc).__name__}", file=sys.stderr)
         return 1
 
 

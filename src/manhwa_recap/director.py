@@ -120,6 +120,60 @@ def build_readable_script(
     return ("\n\n".join(paragraphs) + "\n") if paragraphs else ""
 
 
+def chunk_readable_script(
+    beat_sheets: list[BeatSheet],
+    pronunciations: dict[str, str] | None = None,
+    chapters_per_chunk: int = 3,
+    max_chars: int = 5500,
+) -> list[dict[str, Any]]:
+    """Split spoken narration across chapters into bite-sized chunks for external TTS tools."""
+    limit_ch = max(1, int(chapters_per_chunk))
+    limit_chars = max(1, int(max_chars))
+
+    groups: list[tuple[list[str], list[str]]] = []
+    cur_ids: list[str] = []
+    cur_texts: list[str] = []
+    cur_len = 0
+
+    for sheet in beat_sheets:
+        text = build_readable_script([sheet], pronunciations=pronunciations).strip()
+        add_len = len(text) + (2 if cur_texts and text else 0)
+        if cur_ids and (len(cur_ids) >= limit_ch or (cur_len + add_len > limit_chars)):
+            groups.append((cur_ids, cur_texts))
+            cur_ids = []
+            cur_texts = []
+            cur_len = 0
+            add_len = len(text)
+        cur_ids.append(sheet.chapter_id)
+        if text:
+            cur_texts.append(text)
+        cur_len += add_len
+
+    if cur_ids:
+        groups.append((cur_ids, cur_texts))
+
+    chunks: list[dict[str, Any]] = []
+    for idx, (c_ids, texts) in enumerate(groups, start=1):
+        joined = "\n\n".join(texts)
+        words = len(joined.split()) if joined else 0
+        if len(c_ids) == 1:
+            label = f"Part {idx}: {c_ids[0]}"
+        else:
+            label = f"Part {idx}: {c_ids[0]} – {c_ids[-1]} ({len(c_ids)} ch)"
+        chunks.append(
+            {
+                "index": idx,
+                "label": label,
+                "chapter_ids": c_ids,
+                "characters": len(joined),
+                "words": words,
+                "est_duration_min": round(words / 150.0, 1) if joined else 0.0,
+                "text": (joined + "\n") if joined else "",
+            }
+        )
+    return chunks
+
+
 def validate_beat_sheet(beat_sheet: BeatSheet, manifest: PanelManifest) -> list[str]:
     """Validate that beat_sheet covers every non-skipped manifest panel once in reading order."""
     errors: list[str] = []
@@ -225,12 +279,16 @@ def _build_prompt_body(
     series_context: str,
     prev_recap: str,
     sheet_refs: list[str] | None = None,
+    batch_note: str = "",
     validation_errors: list[str] | None = None,
 ) -> str:
     sections: list[str] = [
         "You are an expert manhwa recap director creating a tightly paced 9:16 video beat sheet.",
         f"Chapter ID: {chapter_id}",
     ]
+
+    if batch_note.strip():
+        sections.append(batch_note.strip())
 
     if sheet_refs is not None:
         sheet_block = "\n".join(f"- {ref}" for ref in sheet_refs) if sheet_refs else "(no sheets)"
@@ -282,17 +340,24 @@ def export_director_prompt(
     out_dir: Path,
     series_context: str = "",
     prev_recap: str = "",
+    sheet_refs: list[str] | None = None,
+    batch_note: str = "",
 ) -> Path:
     """Write ``director_prompt.txt`` referencing ``sheets/sheet_XX.jpg`` for manual web chats."""
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    sheet_refs = [f"sheets/{Path(sheet).name}" for sheet in manifest.sheets]
+    resolved_refs = (
+        list(sheet_refs)
+        if sheet_refs is not None
+        else [f"sheets/{Path(sheet).name}" for sheet in manifest.sheets]
+    )
     prompt_text = _build_prompt_body(
         chapter_id=manifest.chapter_id,
         panels=manifest.panels,
         series_context=series_context,
         prev_recap=prev_recap,
-        sheet_refs=sheet_refs,
+        sheet_refs=resolved_refs,
+        batch_note=batch_note,
     )
     prompt_path = target_dir / "director_prompt.txt"
     prompt_path.write_text(prompt_text + "\n", encoding="utf-8")
@@ -303,6 +368,9 @@ def export_combined_director_prompt(
     manifests: list[tuple[str, PanelManifest]],
     out_dir: Path,
     series_context: str = "",
+    batch_index: int | None = None,
+    batch_total: int | None = None,
+    flat_sheet_names: dict[str, list[str]] | None = None,
 ) -> Path:
     """Write ``combined_director_prompt.txt`` covering multiple chapters as a JSON array."""
     target_dir = Path(out_dir)
@@ -312,6 +380,24 @@ def export_combined_director_prompt(
         f"You are an expert manhwa recap director creating a cohesive, tightly paced 9:16 video beat sheet across {len(manifests)} chapters.",
         "Return ONLY a valid JSON array `[BeatSheet, ...]` with EXACTLY one BeatSheet object per chapter below, in the same chapter order.",
     ]
+
+    if batch_index is not None and batch_total is not None and batch_total > 1:
+        sections.append(
+            f"Batch {batch_index} of {batch_total} ({len(manifests)} chapters in this batch)."
+        )
+        if batch_index == 1:
+            sections.append(
+                "Continuity note: Open Beat 1 with an immediate 3-second high-stakes hook, "
+                "and end the final chapter's `chapter_recap` with a concise cumulative summary "
+                "so Batch 2 can continue seamlessly."
+            )
+        else:
+            sections.append(
+                f"Continuity note: This continues directly from Batch {batch_index - 1} in the "
+                "same single-video recap. Continue seamlessly from the previous batch's final "
+                "`chapter_recap` without re-introducing the story from scratch. (If starting a "
+                "fresh chat, paste the previous batch's final `chapter_recap` right below.)"
+            )
 
     if series_context.strip():
         sections.append(f"Series context & character glossary:\n{series_context.strip()}")
@@ -335,7 +421,10 @@ def export_combined_director_prompt(
     )
 
     for idx, (slug, manifest) in enumerate(manifests, start=1):
-        sheet_refs = [f"{slug}/sheets/{Path(sheet).name}" for sheet in manifest.sheets]
+        if flat_sheet_names and slug in flat_sheet_names:
+            sheet_refs = [f"sheets/{name}" for name in flat_sheet_names[slug]]
+        else:
+            sheet_refs = [f"{slug}/sheets/{Path(sheet).name}" for sheet in manifest.sheets]
         sheet_block = "\n".join(f"  - {ref}" for ref in sheet_refs) if sheet_refs else "  (no sheets)"
         panel_lines = "\n".join(f"  {_format_panel_list([p])}" for p in manifest.panels)
         sections.append(
@@ -521,6 +610,7 @@ __all__ = [
     "apply_pronunciations",
     "strip_tone_tags",
     "build_readable_script",
+    "chunk_readable_script",
     "export_readable_script",
     "validate_beat_sheet",
     "export_director_prompt",

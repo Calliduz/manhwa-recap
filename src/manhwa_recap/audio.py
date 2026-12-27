@@ -23,6 +23,9 @@ _SFX_GAIN_BY_CUE: dict[str, float] = {
 _TRANSITION_SFX: frozenset[str] = frozenset({"whoosh"})
 _SUPPORTED_SFX: frozenset[str] = frozenset(_SFX_GAIN_BY_CUE.keys())
 _SFX_AUDIO_EXTS: frozenset[str] = frozenset({".wav", ".mp3", ".ogg", ".flac", ".m4a"})
+_FFT_CHUNK = 524_288  # ~11.9s @ 44.1 kHz
+_FFT_PAD = 16_384     # ~0.37s overlap-save guard band
+_BGM_TILE_S = 20.0
 
 _MOOD_ENERGY: dict[str, float] = {
     "action": 1.14,
@@ -51,24 +54,36 @@ def _fft_bandpass(
     low_hz: float | None = None,
     high_hz: float | None = None,
 ) -> np.ndarray:
-    """Apply a smooth FFT frequency-domain low/high/band-pass filter (pure NumPy)."""
+    """Apply a smooth FFT frequency-domain low/high/band-pass filter (pure NumPy, chunked)."""
     n = signal.shape[-1]
     if n == 0:
         return signal.astype(np.float32, copy=True)
 
-    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
-    mask = np.ones_like(freqs, dtype=np.float32)
+    def _filter_slice(buf: np.ndarray) -> np.ndarray:
+        m = buf.shape[-1]
+        freqs = np.fft.rfftfreq(m, d=1.0 / sr)
+        mask = np.ones_like(freqs, dtype=np.float32)
+        if low_hz is not None and low_hz > 0.0:
+            width = max(10.0, low_hz * 0.25)
+            mask *= 0.5 * (1.0 + np.tanh((freqs - low_hz) / width))
+        if high_hz is not None and high_hz > 0.0:
+            width = max(10.0, high_hz * 0.25)
+            mask *= 0.5 * (1.0 - np.tanh((freqs - high_hz) / width))
+        spectrum = np.fft.rfft(buf, axis=-1)
+        return np.fft.irfft(spectrum * mask, n=m, axis=-1).astype(np.float32)
 
-    if low_hz is not None and low_hz > 0.0:
-        width = max(10.0, low_hz * 0.25)
-        mask *= 0.5 * (1.0 + np.tanh((freqs - low_hz) / width))
-    if high_hz is not None and high_hz > 0.0:
-        width = max(10.0, high_hz * 0.25)
-        mask *= 0.5 * (1.0 - np.tanh((freqs - high_hz) / width))
+    if n <= _FFT_CHUNK:
+        return _filter_slice(signal)
 
-    spectrum = np.fft.rfft(signal, axis=-1)
-    filtered = np.fft.irfft(spectrum * mask, n=n, axis=-1)
-    return filtered.astype(np.float32)
+    out = np.empty(signal.shape, dtype=np.float32)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        w0 = max(0, start - _FFT_PAD)
+        w1 = min(n, end + _FFT_PAD)
+        filtered = _filter_slice(signal[..., w0:w1])
+        off = start - w0
+        out[..., start:end] = filtered[..., off : off + (end - start)]
+    return out
 
 
 def _peak_normalize(stereo: np.ndarray, target: float = 0.85) -> np.ndarray:
@@ -277,8 +292,8 @@ def _loop_with_crossfade(clip: np.ndarray, target_samples: int, sr: int) -> np.n
     return _apply_fades(out, int(0.02 * sr), int(0.2 * sr))
 
 
-def _synthesize_procedural_bgm(duration_s: float, mood: str, sr: int) -> np.ndarray:
-    """Generate a subtle, stereo ambient bed matched to the scene mood."""
+def _synthesize_procedural_bgm_raw(duration_s: float, mood: str, sr: int) -> np.ndarray:
+    """Generate a single finite procedural stereo ambient bed."""
     n = max(0, int(round(duration_s * sr)))
     if n == 0:
         return np.zeros((2, 0), dtype=np.float32)
@@ -305,7 +320,70 @@ def _synthesize_procedural_bgm(duration_s: float, mood: str, sr: int) -> np.ndar
 
     stereo = np.stack([left, right], axis=0).astype(np.float32)
     stereo = _fft_bandpass(stereo, sr, low_hz=35.0, high_hz=1800.0)
-    stereo = _peak_normalize(stereo, 0.28)
+    return _peak_normalize(stereo, 0.28)
+
+
+def _make_seamless_mood_tile(mood: str, tile_dur_s: float, sr: int) -> np.ndarray:
+    """Create a click-free modulo-loopable procedural mood tile via equal-power wrap crossfade."""
+    target_n = max(1, int(round(tile_dur_s * sr)))
+    xfade = min(int(1.5 * sr), target_n // 4)
+    if xfade <= 1:
+        return _synthesize_procedural_bgm_raw(tile_dur_s, mood, sr)
+    raw = _synthesize_procedural_bgm_raw((target_n + xfade) / float(sr), mood, sr)
+    if raw.shape[1] < target_n + xfade:
+        return raw[:, :target_n].copy()
+    tile = raw[:, :target_n].copy()
+    theta = np.linspace(0.0, 0.5 * np.pi, xfade, dtype=np.float32)
+    fade_in = np.sin(theta)
+    fade_out = np.cos(theta)
+    tail = raw[:, target_n : target_n + xfade]
+    # Blend tail into the beginning so tile[:, -1] connects seamlessly into tile[:, 0].
+    tile[:, :xfade] = tile[:, :xfade] * fade_in + tail * fade_out
+    return tile
+
+
+def _write_tiled(dst: np.ndarray, tile: np.ndarray, start_idx: int, end_idx: int) -> None:
+    """Fill ``dst[:, start_idx:end_idx]`` with a seamless modulo-indexed loop of ``tile``."""
+    t_len = tile.shape[1]
+    if t_len == 0 or end_idx <= start_idx:
+        return
+    pos = start_idx
+    while pos < end_idx:
+        t_off = pos % t_len
+        take = min(end_idx - pos, t_len - t_off)
+        dst[:, pos : pos + take] = tile[:, t_off : t_off + take]
+        pos += take
+
+
+def _read_tiled(tile: np.ndarray, start_idx: int, end_idx: int) -> np.ndarray:
+    buf = np.empty((2, max(0, end_idx - start_idx)), dtype=np.float32)
+    if buf.shape[1] == 0:
+        return buf
+    t_len = tile.shape[1]
+    pos = start_idx
+    out_off = 0
+    while pos < end_idx:
+        t_off = pos % t_len
+        take = min(end_idx - pos, t_len - t_off)
+        buf[:, out_off : out_off + take] = tile[:, t_off : t_off + take]
+        pos += take
+        out_off += take
+    return buf
+
+
+def _synthesize_procedural_bgm(duration_s: float, mood: str, sr: int) -> np.ndarray:
+    """Generate a subtle, stereo ambient bed matched to the scene mood (tiled for long tracks)."""
+    n = max(0, int(round(duration_s * sr)))
+    if n == 0:
+        return np.zeros((2, 0), dtype=np.float32)
+
+    if duration_s > 24.0:
+        tile = _make_seamless_mood_tile(mood, _BGM_TILE_S, sr)
+        out = np.empty((2, n), dtype=np.float32)
+        _write_tiled(out, tile, 0, n)
+        return _apply_fades(out, int(0.08 * sr), int(0.25 * sr))
+
+    stereo = _synthesize_procedural_bgm_raw(duration_s, mood, sr)
     return _apply_fades(stereo, int(0.08 * sr), int(0.25 * sr))
 
 
@@ -382,62 +460,73 @@ def build_mood_reactive_bgm(
         base = load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr)
         if len(spans) == 1:
             return base
-        gains = np.ones(target_samples, dtype=np.float32)
+        hop = max(1, int(round(0.005 * sr)))
+        n_hops = (target_samples + hop - 1) // hop
+        hop_gains = np.ones(n_hops, dtype=np.float32)
         for s_s, e_s, mood in spans:
-            i0 = max(0, min(target_samples, int(round(s_s * sr))))
-            i1 = max(i0, min(target_samples, int(round(e_s * sr))))
-            gains[i0:i1] = _MOOD_ENERGY.get(mood, 1.0)
-        # Smooth energy transitions over ~0.6s using a moving average window.
-        win = max(1, min(target_samples, int(round(0.6 * sr))))
+            h0 = max(0, min(n_hops, int(round((s_s * sr) / float(hop)))))
+            h1 = max(h0, min(n_hops, int(round((e_s * sr) / float(hop)))))
+            hop_gains[h0:h1] = _MOOD_ENERGY.get(mood, 1.0)
+        # Smooth energy transitions over ~0.6s at hop resolution (tiny memory footprint).
+        win = max(1, min(n_hops, int(round(0.6 * sr / float(hop)))))
         if win > 1:
-            # Fast prefix-sum moving average with edge padding.
             pad_l = win // 2
             pad_r = win - 1 - pad_l
-            padded = np.pad(gains.astype(np.float64), (pad_l, pad_r), mode="edge")
+            padded = np.pad(hop_gains.astype(np.float64), (pad_l, pad_r), mode="edge")
             csum = np.concatenate(([0.0], np.cumsum(padded)))
-            gains = ((csum[win:] - csum[:-win]) / float(win)).astype(np.float32)
-        return np.clip(base * gains[np.newaxis, :], -0.95, 0.95).astype(np.float32)
+            hop_gains = ((csum[win:] - csum[:-win]) / float(win)).astype(np.float32)
+        centers = (np.arange(n_hops, dtype=np.float64) + 0.5) * hop
+        for start in range(0, target_samples, _FFT_CHUNK):
+            end = min(target_samples, start + _FFT_CHUNK)
+            local_g = np.interp(np.arange(start, end, dtype=np.float64), centers, hop_gains).astype(np.float32)
+            base[:, start:end] *= local_g[np.newaxis, :]
+            np.clip(base[:, start:end], -0.95, 0.95, out=base[:, start:end])
+        return base
 
     unique_moods = {m for _, _, m in spans}
     if len(unique_moods) == 1:
         return _synthesize_procedural_bgm(duration_s, spans[0][2], sr)
 
-    # Synthesize each distinct mood bed once and blend across span boundaries with raised-cosine ramps.
-    beds: dict[str, np.ndarray] = {
-        m: _synthesize_procedural_bgm(duration_s, m, sr)
+    # Synthesize ONE seamless 20s tile per unique mood and stitch into a single output buffer.
+    tile_dur = min(duration_s, _BGM_TILE_S)
+    tiles: dict[str, np.ndarray] = {
+        m: _make_seamless_mood_tile(m, tile_dur, sr)
         for m in unique_moods
     }
-    weights: dict[str, np.ndarray] = {
-        m: np.zeros(target_samples, dtype=np.float32)
-        for m in unique_moods
-    }
-    xfade_half = max(1, int(round(0.4 * sr)))
+    span_idx: list[tuple[int, int, str]] = []
     for s_s, e_s, mood in spans:
         i0 = max(0, min(target_samples, int(round(s_s * sr))))
         i1 = max(i0, min(target_samples, int(round(e_s * sr))))
-        weights[mood][i0:i1] = 1.0
+        if i1 > i0:
+            span_idx.append((i0, i1, mood))
 
-    # Smooth hard step masks with a ~0.8s raised-cosine-like window and normalize equal-power.
-    win = max(1, min(target_samples, xfade_half * 2))
     out = np.zeros((2, target_samples), dtype=np.float32)
-    weight_sq_sum = np.zeros(target_samples, dtype=np.float32)
-    smoothed_weights: dict[str, np.ndarray] = {}
-    for m, w in weights.items():
-        if win > 1:
-            pad_l = win // 2
-            pad_r = win - 1 - pad_l
-            padded = np.pad(w.astype(np.float64), (pad_l, pad_r), mode="edge")
-            csum = np.concatenate(([0.0], np.cumsum(padded)))
-            sm = np.clip((csum[win:] - csum[:-win]) / float(win), 0.0, 1.0).astype(np.float32)
-        else:
-            sm = w
-        sm_ep = np.sin(0.5 * np.pi * sm).astype(np.float32)
-        smoothed_weights[m] = sm_ep
-        weight_sq_sum += sm_ep * sm_ep
+    for i0, i1, mood in span_idx:
+        _write_tiled(out, tiles[mood], i0, i1)
 
-    norm = np.sqrt(np.maximum(weight_sq_sum, 1e-6))
-    for m, sm_ep in smoothed_weights.items():
-        out += beds[m] * (sm_ep / norm)[np.newaxis, :]
+    # Smooth equal-power crossfade across each span boundary.
+    xfade_half_target = max(1, int(round(0.4 * sr)))
+    for k in range(1, len(span_idx)):
+        prev_i0, prev_i1, prev_mood = span_idx[k - 1]
+        cur_i0, cur_i1, cur_mood = span_idx[k]
+        if prev_mood == cur_mood:
+            continue
+        mid = cur_i0
+        half = min(xfade_half_target, (prev_i1 - prev_i0) // 2, (cur_i1 - cur_i0) // 2)
+        if half <= 1:
+            continue
+        b0 = max(0, mid - half)
+        b1 = min(target_samples, mid + half)
+        length = b1 - b0
+        if length <= 1:
+            continue
+        theta = np.linspace(0.0, 0.5 * np.pi, length, dtype=np.float32)
+        fade_out = np.cos(theta)
+        fade_in = np.sin(theta)
+        seg_prev = _read_tiled(tiles[prev_mood], b0, b1)
+        seg_cur = _read_tiled(tiles[cur_mood], b0, b1)
+        out[:, b0:b1] = seg_prev * fade_out[np.newaxis, :] + seg_cur * fade_in[np.newaxis, :]
+
     return _apply_fades(out, int(0.08 * sr), int(0.25 * sr))
 
 
@@ -457,20 +546,26 @@ def _to_stereo_float32(audio: np.ndarray) -> np.ndarray:
     raise ValueError(f"Expected mono or stereo audio array, got shape {arr.shape}")
 
 
-def _compute_sidechain_gain(voice_stereo: np.ndarray, sr: int) -> np.ndarray:
-    """Compute a smooth ~180ms-release envelope applying 65% ducking while voice is active."""
+def _compute_sidechain_hops(voice_stereo: np.ndarray, sr: int) -> tuple[np.ndarray, int]:
+    """Compute 5ms hop-level sidechain ducking gain without full-track float64 temporaries."""
     n = voice_stereo.shape[1]
+    hop = max(1, int(round(0.005 * sr)))
     if n == 0:
-        return np.ones(0, dtype=np.float32)
+        return np.ones(0, dtype=np.float32), hop
 
-    hop = max(1, int(round(0.005 * sr)))  # 5ms envelope frames
     n_hops = (n + hop - 1) // hop
-    pad_len = n_hops * hop - n
+    hop_env = np.empty(n_hops, dtype=np.float32)
+    hops_per_chunk = max(1, _FFT_CHUNK // hop)
 
-    energy = np.max(np.abs(voice_stereo), axis=0)
-    if pad_len > 0:
-        energy = np.pad(energy, (0, pad_len), mode="constant")
-    hop_env = energy.reshape(n_hops, hop).mean(axis=1)
+    for h0 in range(0, n_hops, hops_per_chunk):
+        h1 = min(n_hops, h0 + hops_per_chunk)
+        s0 = h0 * hop
+        s1 = min(n, h1 * hop)
+        chunk_energy = np.max(np.abs(voice_stereo[:, s0:s1]), axis=0)
+        pad_len = (h1 - h0) * hop - chunk_energy.shape[0]
+        if pad_len > 0:
+            chunk_energy = np.pad(chunk_energy, (0, pad_len), mode="constant")
+        hop_env[h0:h1] = chunk_energy.reshape(h1 - h0, hop).mean(axis=1)
 
     noise_floor = 0.015
     full_speech = 0.06
@@ -487,33 +582,55 @@ def _compute_sidechain_gain(voice_stereo: np.ndarray, sr: int) -> np.ndarray:
         state += coeff * (float(target) - state)
         smooth[i] = state
 
-    centers = (np.arange(n_hops, dtype=np.float64) + 0.5) * hop
-    sample_idx = np.arange(n, dtype=np.float64)
-    active_per_sample = np.interp(sample_idx, centers, smooth).astype(np.float32)
-    return (1.0 - _DUCK_AMOUNT * active_per_sample).astype(np.float32)
+    return (1.0 - _DUCK_AMOUNT * smooth).astype(np.float32), hop
 
 
-def _soft_limit(mix: np.ndarray, threshold: float = _LIMIT_THRESHOLD, ceiling: float = PEAK_LIMIT) -> np.ndarray:
-    """Transparent linear pass below threshold, smooth tanh soft-knee limiting to ceiling."""
-    abs_x = np.abs(mix)
+def _compute_sidechain_gain(voice_stereo: np.ndarray, sr: int) -> np.ndarray:
+    """Compute a smooth ~180ms-release envelope applying 65% ducking while voice is active."""
+    n = voice_stereo.shape[1]
+    if n == 0:
+        return np.ones(0, dtype=np.float32)
+    hop_gains, hop = _compute_sidechain_hops(voice_stereo, sr)
+    centers = (np.arange(hop_gains.shape[0], dtype=np.float64) + 0.5) * hop
+    out = np.empty(n, dtype=np.float32)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        out[start:end] = np.interp(
+            np.arange(start, end, dtype=np.float64),
+            centers,
+            hop_gains,
+        ).astype(np.float32)
+    return out
+
+
+def _soft_limit(
+    mix: np.ndarray,
+    threshold: float = _LIMIT_THRESHOLD,
+    ceiling: float = PEAK_LIMIT,
+    *,
+    in_place: bool = False,
+) -> np.ndarray:
+    """Transparent linear pass below threshold, smooth tanh soft-knee limiting to ceiling (chunked)."""
+    out = mix if (in_place and mix.dtype == np.float32) else np.empty(mix.shape, dtype=np.float32)
+    n = mix.shape[-1]
     headroom = max(1e-6, ceiling - threshold)
-    over = np.maximum(0.0, abs_x - threshold)
-    limited_mag = np.where(
-        abs_x <= threshold,
-        abs_x,
-        threshold + headroom * np.tanh(over / headroom),
-    )
-    out = np.sign(mix) * limited_mag
-    return np.clip(out, -ceiling, ceiling).astype(np.float32)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        x = mix[..., start:end]
+        abs_x = np.abs(x)
+        over = np.maximum(0.0, abs_x - threshold)
+        limited_mag = np.where(
+            abs_x <= threshold,
+            abs_x,
+            threshold + headroom * np.tanh(over / headroom),
+        )
+        limited = np.sign(x) * limited_mag
+        out[..., start:end] = np.clip(limited, -ceiling, ceiling).astype(np.float32)
+    return out
 
 
-def _k_weight_stereo(audio: np.ndarray, sr: int) -> np.ndarray:
-    """Apply ITU-R BS.1770-4 K-weighting (high-shelf pre-filter + RLB high-pass) via FFT."""
-    n = audio.shape[-1]
-    if n == 0 or sr <= 0:
-        return audio.astype(np.float32, copy=True)
-
-    freqs = np.fft.rfftfreq(n, d=1.0 / float(sr))
+def _k_weight_response(m: int, sr: int) -> np.ndarray:
+    freqs = np.fft.rfftfreq(m, d=1.0 / float(sr))
     z_inv = np.exp(-2j * np.pi * freqs / float(sr))
     z_inv2 = z_inv * z_inv
 
@@ -550,34 +667,86 @@ def _k_weight_stereo(audio: np.ndarray, sr: int) -> np.ndarray:
     ha1 = -2.0 * cos_wh
     ha2 = 1.0 - alpha_h
     h_rlb = (hb0 + hb1 * z_inv + hb2 * z_inv2) / (ha0 + ha1 * z_inv + ha2 * z_inv2)
+    return h_shelf * h_rlb
 
-    h_total = h_shelf * h_rlb
-    spec = np.fft.rfft(audio.astype(np.float64), axis=-1)
-    return np.fft.irfft(spec * h_total, n=n, axis=-1).astype(np.float32)
+
+def _k_weight_stereo(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Apply ITU-R BS.1770-4 K-weighting (high-shelf pre-filter + RLB high-pass) via chunked FFT."""
+    n = audio.shape[-1]
+    if n == 0 or sr <= 0:
+        return audio.astype(np.float32, copy=True)
+
+    def _filter_slice(buf: np.ndarray) -> np.ndarray:
+        m = buf.shape[-1]
+        h_total = _k_weight_response(m, sr)
+        spec = np.fft.rfft(buf.astype(np.float64), axis=-1)
+        return np.fft.irfft(spec * h_total, n=m, axis=-1).astype(np.float32)
+
+    if n <= _FFT_CHUNK:
+        return _filter_slice(audio)
+
+    out = np.empty(audio.shape, dtype=np.float32)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        w0 = max(0, start - _FFT_PAD)
+        w1 = min(n, end + _FFT_PAD)
+        filtered = _filter_slice(audio[..., w0:w1])
+        off = start - w0
+        out[..., start:end] = filtered[..., off : off + (end - start)]
+    return out
 
 
 def measure_lufs(audio_stereo: np.ndarray, sr: int = 44100) -> float:
-    """Measure ITU-R BS.1770-4 integrated loudness in LUFS (returns -inf for silence)."""
+    """Measure ITU-R BS.1770-4 integrated loudness in LUFS (streaming, returns -inf for silence)."""
     audio = _to_stereo_float32(audio_stereo)
     n = audio.shape[1]
     if n == 0 or sr <= 0:
         return float("-inf")
-    if float(np.max(np.abs(audio))) < 1e-6:
+    # Chunked peak silence check
+    has_signal = False
+    for start in range(0, n, _FFT_CHUNK):
+        if float(np.max(np.abs(audio[:, start : min(n, start + _FFT_CHUNK)]))) >= 1e-6:
+            has_signal = True
+            break
+    if not has_signal:
         return float("-inf")
-
-    weighted = _k_weight_stereo(audio, sr)
-    power_sum = np.sum(weighted.astype(np.float64) ** 2, axis=0)
 
     block_len = max(1, int(round(0.400 * sr)))
     hop_len = max(1, int(round(0.100 * sr)))
-    if n < block_len:
-        mean_z = float(np.mean(power_sum))
-        return float("-inf") if mean_z <= 1e-12 else float(-0.691 + 10.0 * np.log10(mean_z))
 
-    # Fast prefix-sum block means over 400ms windows at 100ms hop.
-    csum = np.concatenate(([0.0], np.cumsum(power_sum)))
-    starts = np.arange(0, n - block_len + 1, hop_len)
-    z_blocks = (csum[starts + block_len] - csum[starts]) / float(block_len)
+    if n <= _FFT_CHUNK:
+        weighted = _k_weight_stereo(audio, sr)
+        power_sum = np.sum(weighted.astype(np.float64) ** 2, axis=0)
+        if n < block_len:
+            mean_z = float(np.mean(power_sum))
+            return float("-inf") if mean_z <= 1e-12 else float(-0.691 + 10.0 * np.log10(mean_z))
+        csum = np.concatenate(([0.0], np.cumsum(power_sum)))
+        starts = np.arange(0, n - block_len + 1, hop_len)
+        z_blocks = (csum[starts + block_len] - csum[starts]) / float(block_len)
+    else:
+        # Streaming 100ms sub-blocks -> 4-sub-block (400ms) BS.1770-4 gating blocks (< 1 MB state).
+        n_sub = n // hop_len
+        sub_means = np.empty(n_sub, dtype=np.float64)
+        chunk_hops = max(4, _FFT_CHUNK // hop_len)
+        for h0 in range(0, n_sub, chunk_hops):
+            h1 = min(n_sub, h0 + chunk_hops)
+            s0 = h0 * hop_len
+            s1 = h1 * hop_len
+            w0 = max(0, s0 - _FFT_PAD)
+            w1 = min(n, s1 + _FFT_PAD)
+            h_resp = _k_weight_response(w1 - w0, sr)
+            spec = np.fft.rfft(audio[:, w0:w1].astype(np.float64), axis=-1)
+            weighted = np.fft.irfft(spec * h_resp, n=w1 - w0, axis=-1)
+            off = s0 - w0
+            interior = weighted[:, off : off + (s1 - s0)]
+            pwr = np.sum(interior * interior, axis=0)
+            sub_means[h0:h1] = pwr.reshape(h1 - h0, hop_len).mean(axis=1)
+        if n_sub < 4:
+            mean_z = float(np.mean(sub_means)) if n_sub > 0 else 0.0
+            return float("-inf") if mean_z <= 1e-12 else float(-0.691 + 10.0 * np.log10(mean_z))
+        z_blocks = (
+            sub_means[0:-3] + sub_means[1:-2] + sub_means[2:-1] + sub_means[3:]
+        ) * 0.25
 
     valid_abs = z_blocks[z_blocks > 0.0]
     if valid_abs.size == 0:
@@ -603,20 +772,33 @@ def master_voice_track(
     """Apply 80 Hz rumble cut, gentle vocal compression, and -14 LUFS loudness normalization."""
     voice = _to_stereo_float32(voice_stereo)
     n = voice.shape[1]
-    if n == 0 or float(np.max(np.abs(voice))) < 1e-4:
+    if n == 0:
+        return voice
+    has_signal = False
+    for start in range(0, n, _FFT_CHUNK):
+        if float(np.max(np.abs(voice[:, start : min(n, start + _FFT_CHUNK)]))) >= 1e-4:
+            has_signal = True
+            break
+    if not has_signal:
         return voice
 
-    # Step A: High-pass rumble cut at 80 Hz.
+    # Step A: Chunked high-pass rumble cut at 80 Hz.
     hp = _fft_bandpass(voice, sr, low_hz=80.0)
 
-    # Step B: Gentle RMS vocal compressor (-18 dBFS threshold, 2.8:1 ratio, smooth knee).
+    # Step B: Chunked RMS vocal compressor (-18 dBFS threshold, 2.8:1 ratio, smooth knee).
     hop = max(1, int(round(0.005 * sr)))
     n_hops = (n + hop - 1) // hop
-    pad_len = n_hops * hop - n
-    mono_sq = np.mean(hp.astype(np.float64) ** 2, axis=0)
-    if pad_len > 0:
-        mono_sq = np.pad(mono_sq, (0, pad_len), mode="constant")
-    hop_rms = np.sqrt(mono_sq.reshape(n_hops, hop).mean(axis=1))
+    hop_rms = np.empty(n_hops, dtype=np.float64)
+    hops_per_chunk = max(1, _FFT_CHUNK // hop)
+    for h0 in range(0, n_hops, hops_per_chunk):
+        h1 = min(n_hops, h0 + hops_per_chunk)
+        s0 = h0 * hop
+        s1 = min(n, h1 * hop)
+        mono_sq = np.mean(hp[:, s0:s1].astype(np.float64) ** 2, axis=0)
+        pad_len = (h1 - h0) * hop - mono_sq.shape[0]
+        if pad_len > 0:
+            mono_sq = np.pad(mono_sq, (0, pad_len), mode="constant")
+        hop_rms[h0:h1] = np.sqrt(mono_sq.reshape(h1 - h0, hop).mean(axis=1))
 
     hop_s = hop / float(sr)
     alpha_att = float(1.0 - np.exp(-hop_s / 0.012))
@@ -645,19 +827,26 @@ def master_voice_track(
     )
     hop_gain = 10.0 ** (gain_red_db / 20.0)
     centers = (np.arange(n_hops, dtype=np.float64) + 0.5) * hop
-    gain_curve = np.interp(np.arange(n, dtype=np.float64), centers, hop_gain).astype(np.float32)
-    comp = (hp * gain_curve[np.newaxis, :]).astype(np.float32)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        local_gain = np.interp(
+            np.arange(start, end, dtype=np.float64),
+            centers,
+            hop_gain,
+        ).astype(np.float32)
+        hp[:, start:end] *= local_gain[np.newaxis, :]
 
-    # Step C: Integrated loudness normalization + soft peak ceiling at -1.5 dBFS.
-    measured = measure_lufs(comp, sr=sr)
+    # Step C: Integrated loudness normalization + soft peak ceiling at -1.5 dBFS (in-place).
+    measured = measure_lufs(hp, sr=sr)
     if np.isfinite(measured):
         gain_db = float(np.clip(target_lufs - measured, -12.0, 16.0))
-        normed = comp * float(10.0 ** (gain_db / 20.0))
-    else:
-        normed = comp
+        scalar = np.float32(10.0 ** (gain_db / 20.0))
+        hp *= scalar
 
-    normed = np.nan_to_num(normed, nan=0.0, posinf=0.84, neginf=-0.84)
-    return _soft_limit(normed, threshold=0.68, ceiling=0.84)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        np.nan_to_num(hp[:, start:end], copy=False, nan=0.0, posinf=0.84, neginf=-0.84)
+    return _soft_limit(hp, threshold=0.68, ceiling=0.84, in_place=True)
 
 
 def load_sfx_variants(
@@ -738,8 +927,17 @@ def master_audio_mix(
     else:
         bgm = bgm[:, :n_samples]
 
-    duck_gain = _compute_sidechain_gain(voice, sr)
-    mix = voice + bgm * duck_gain[np.newaxis, :]
+    duck_hops, duck_hop = _compute_sidechain_hops(voice, sr)
+    duck_centers = (np.arange(duck_hops.shape[0], dtype=np.float64) + 0.5) * duck_hop
+    mix = voice.astype(np.float32, copy=True)
+    for start in range(0, n_samples, _FFT_CHUNK):
+        end = min(n_samples, start + _FFT_CHUNK)
+        duck_chunk = np.interp(
+            np.arange(start, end, dtype=np.float64),
+            duck_centers,
+            duck_hops,
+        ).astype(np.float32)
+        mix[:, start:end] += bgm[:, start:end] * duck_chunk[np.newaxis, :]
 
     sfx_variants_cache: dict[str, list[np.ndarray]] = {}
     cue_counts: dict[str, int] = {}
@@ -771,5 +969,7 @@ def master_audio_mix(
         src_end = src_start + (dst_end - dst_start)
         mix[:, dst_start:dst_end] += sfx[:, src_start:src_end]
 
-    mix = np.nan_to_num(mix, nan=0.0, posinf=PEAK_LIMIT, neginf=-PEAK_LIMIT)
-    return _soft_limit(mix, threshold=_LIMIT_THRESHOLD, ceiling=PEAK_LIMIT)
+    for start in range(0, n_samples, _FFT_CHUNK):
+        end = min(n_samples, start + _FFT_CHUNK)
+        np.nan_to_num(mix[:, start:end], copy=False, nan=0.0, posinf=PEAK_LIMIT, neginf=-PEAK_LIMIT)
+    return _soft_limit(mix, threshold=_LIMIT_THRESHOLD, ceiling=PEAK_LIMIT, in_place=True)

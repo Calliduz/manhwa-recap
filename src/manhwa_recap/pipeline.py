@@ -205,6 +205,12 @@ def _resolve_script_path_for_chapter(
     raise FileNotFoundError(f"Script path not found: {sp}")
 
 
+def _normalize_chapter_id(raw: str) -> str:
+    s = re.sub(r"^\d{3}_", "", (raw or "").strip())
+    s = re.sub(r"^[0-9a-f]{12}_", "", s, flags=re.IGNORECASE)
+    return re.sub(r"[\s_-]+", "_", s.lower()).strip("_")
+
+
 def _load_beat_sheet_from_script_path(
     script_path_str: str,
     chapter_id: str,
@@ -223,6 +229,18 @@ def _load_beat_sheet_from_script_path(
             for item in parsed:
                 if isinstance(item, dict) and item.get("chapter_id") == chapter_id:
                     return BeatSheet.model_validate(item)
+            stripped_id = re.sub(r"^\d{3}_", "", chapter_id)
+            for item in parsed:
+                if isinstance(item, dict) and item.get("chapter_id") == stripped_id:
+                    return BeatSheet.model_validate(item)
+            norm_target = _normalize_chapter_id(chapter_id)
+            if norm_target:
+                for item in parsed:
+                    if (
+                        isinstance(item, dict)
+                        and _normalize_chapter_id(str(item.get("chapter_id") or "")) == norm_target
+                    ):
+                        return BeatSheet.model_validate(item)
             if chapter_index < len(parsed):
                 return BeatSheet.model_validate(parsed[chapter_index])
             return None

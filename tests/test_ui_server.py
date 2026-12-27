@@ -36,6 +36,11 @@ def test_ui_index_and_sources_endpoints():
     assert "profile-select" in r.text
     assert 'name="caption_style"' in r.text
     assert 'name="bulk_mode"' in r.text
+    assert "chapters-per-prompt" in r.text
+    assert "vo-chunk-select" in r.text
+    assert "byo-parts-wrap" in r.text
+    assert "retryJob" in r.text
+    assert re.search(r'id="byo-file-input"[^>]*\bmultiple\b', r.text)
 
     s = client.get("/api/sources")
     assert s.status_code == 200
@@ -666,4 +671,276 @@ def test_combined_multi_archive_render_and_bulk_per_item_audio(tmp_path, monkeyp
     assert ev2[-1]["status"] == "done"
     assert seen_cfgs[1].audio_path == str(aud1)
     assert seen_cfgs[2].audio_path is None
+
+
+def test_chunked_prep_prompt_batches(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    import cv2
+    import numpy as np
+
+    prep_dir = tmp_path / "prep_batches"
+    monkeypatch.setenv("MANHWA_RECAP_PREP_DIR", str(prep_dir))
+
+    panel = np.full((600, 360, 3), 50, dtype=np.uint8)
+    cv2.rectangle(panel, (30, 30), (330, 570), (200, 120, 40), 6)
+    panel[:20, :] = 0
+    panel[-20:, :] = 0
+    ok, png_buf = cv2.imencode(".png", panel)
+    assert ok
+
+    def _make_cbz() -> bytes:
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as iz:
+            iz.writestr("001.png", png_buf.tobytes())
+        return b.getvalue()
+
+    series_zip = tmp_path / "FiveChapters.zip"
+    with zipfile.ZipFile(series_zip, "w") as oz:
+        for i in range(1, 6):
+            oz.writestr(f"Chapter {i}.cbz", _make_cbz())
+
+    client = TestClient(create_app())
+    res = client.post(
+        "/api/prep-prompt",
+        json={"source": str(series_zip), "chapters_per_prompt": 2},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["chapters"]) == 5
+    assert "JSON array" in body["combined_prompt_text"]
+    assert Path(body["combined_prompt_path"]).is_file()
+
+    batches = body["batches"]
+    assert len(batches) == 3
+    assert [len(b["chapter_ids"]) for b in batches] == [2, 2, 1]
+    assert batches[0]["chapter_ids"] == ["Chapter 1", "Chapter 2"]
+    assert batches[1]["chapter_ids"] == ["Chapter 3", "Chapter 4"]
+    assert batches[2]["chapter_ids"] == ["Chapter 5"]
+    assert "Batch 1 of 3" in batches[0]["prompt_text"]
+    assert "Batch 2 of 3" in batches[1]["prompt_text"]
+    assert "Continue seamlessly" in batches[1]["prompt_text"]
+    assert "Batch 3 of 3" in batches[2]["prompt_text"]
+    assert "Continue seamlessly" in batches[2]["prompt_text"]
+
+    for b in batches:
+        sheets_dir = Path(b["sheets_dir"])
+        assert sheets_dir.is_dir()
+        assert len(list(sheets_dir.glob("*.jpg"))) == b["sheet_count"]
+        assert Path(b["prompt_path"]).is_file()
+
+
+def test_save_script_append_dedupe_and_vo_chunks(tmp_path, monkeypatch):
+    upload_dir = tmp_path / "uploads"
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+    client = TestClient(create_app())
+
+    def _sheet(ch_id: str, text: str) -> dict:
+        return {
+            "series_title": "Saga",
+            "chapter_id": ch_id,
+            "beats": [
+                {
+                    "id": "b01",
+                    "panels": ["001_01"],
+                    "text": text,
+                    "mood": "calm",
+                }
+            ],
+        }
+
+    # Initial batch of 2 chapters
+    r1 = client.post(
+        "/api/save-script",
+        json={
+            "raw_json": json.dumps([_sheet("Ch 1", "First beat."), _sheet("Ch 2", "Second beat.")]),
+            "vo_chapters_per_chunk": 2,
+        },
+    )
+    assert r1.status_code == 200
+    b1 = r1.json()
+    p1 = Path(b1["path"])
+    assert p1.is_file()
+    p1_before = p1.read_text(encoding="utf-8")
+    assert b1["chapter_ids"] == ["Ch 1", "Ch 2"]
+    assert len(b1["vo_chunks"]) == 1
+
+    # Append 1 replacement (case-insensitive) + 2 new chapters
+    r2 = client.post(
+        "/api/save-script",
+        json={
+            "raw_json": json.dumps([
+                _sheet("ch 2", "Second beat revised."),
+                _sheet("Ch 3", "Third beat."),
+                _sheet("Ch 4", "Fourth beat."),
+            ]),
+            "mode": "append",
+            "existing_script_path": str(p1),
+            "vo_chapters_per_chunk": 2,
+        },
+    )
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert Path(b2["path"]) != p1
+    assert p1.read_text(encoding="utf-8") == p1_before  # Old file untouched
+    assert b2["chapter_ids"] == ["Ch 1", "ch 2", "Ch 3", "Ch 4"]
+    assert b2["added_count"] == 2
+    assert b2["replaced_count"] == 1
+    assert "Second beat revised." in b2["readable_script"]
+    assert len(b2["vo_chunks"]) == 2
+    assert b2["vo_chunks"][0]["chapter_ids"] == ["Ch 1", "ch 2"]
+    assert b2["vo_chunks"][1]["chapter_ids"] == ["Ch 3", "Ch 4"]
+
+
+def test_join_audio_endpoint_and_security(tmp_path, monkeypatch):
+    import wave
+    import numpy as np
+
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+
+    def _write_tone_wav(dest: Path, dur_s: float, freq: float, sr: int = 44100) -> None:
+        t = np.linspace(0.0, dur_s, int(round(dur_s * sr)), endpoint=False)
+        sig = (0.25 * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
+        stereo = np.stack([sig, sig], axis=1)
+        i16 = np.round(stereo * 32767.0).astype("<i2")
+        with wave.open(str(dest), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(i16.tobytes())
+
+    p1 = upload_dir / "part1.wav"
+    p2 = upload_dir / "part2.wav"
+    _write_tone_wav(p1, 0.5, 440.0)
+    _write_tone_wav(p2, 0.7, 550.0)
+
+    outside = tmp_path / "outside.wav"
+    _write_tone_wav(outside, 0.3, 330.0)
+
+    client = TestClient(create_app())
+
+    ok = client.post(
+        "/api/join-audio",
+        json={"audio_paths": [str(p1), str(p2)], "gap_s": 0.25},
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["part_count"] == 2
+    joined_path = Path(body["path"])
+    assert joined_path.is_file()
+    assert joined_path.resolve().parent == upload_dir.resolve()
+    with wave.open(str(joined_path), "rb") as wf:
+        assert wf.getnchannels() == 2
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 44100
+        actual_dur = wf.getnframes() / float(wf.getframerate())
+    # 0.5 + 0.25 + 0.7 = 1.45s (allowing small trim pad variance)
+    assert 1.3 <= actual_dur <= 1.65
+
+    # Reject paths outside upload dir and traversal
+    assert client.post("/api/join-audio", json={"audio_paths": [str(outside)]}).status_code == 400
+    assert (
+        client.post(
+            "/api/join-audio",
+            json={"audio_paths": [str(upload_dir / ".." / "outside.wav")]},
+        ).status_code
+        == 400
+    )
+
+
+def test_load_beat_sheet_matches_prefixed_combined_chapter_id(tmp_path):
+    from manhwa_recap.pipeline import _load_beat_sheet_from_script_path
+
+    script_file = tmp_path / "beats.json"
+    script_file.write_text(
+        json.dumps(
+            [
+                {
+                    "series_title": "Test",
+                    "chapter_id": "Chapter 7",
+                    "beats": [{"id": "b01", "panels": ["001_01"], "text": "Seven.", "mood": "calm"}],
+                },
+                {
+                    "series_title": "Test",
+                    "chapter_id": "Chapter 6",
+                    "beats": [{"id": "b01", "panels": ["001_01"], "text": "Six.", "mood": "calm"}],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    # Batch dir prefix + upload UUID prefix, reversed array order
+    bs = _load_beat_sheet_from_script_path(
+        str(script_file),
+        "001_abc123def456_Chapter_6",
+        total_chapters=2,
+        chapter_index=0,
+    )
+    assert bs is not None
+    assert bs.chapter_id == "Chapter 6"
+    assert bs.beats[0].text == "Six."
+
+
+def test_retry_failed_job_preserves_config_and_enables_resume(tmp_path, monkeypatch):
+    seen_cfgs = []
+    out_mp4 = tmp_path / "retry_demo.mp4"
+    script_file = tmp_path / "beats.json"
+    audio_file = tmp_path / "vo.wav"
+    script_file.write_text("[]", encoding="utf-8")
+    audio_file.write_bytes(b"wav")
+
+    def fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        seen_cfgs.append(cfg)
+        if len(seen_cfgs) == 1:
+            raise RuntimeError("boom")
+        out_mp4.write_bytes(b"mp4")
+        return out_mp4
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", fake_pipeline)
+    client = TestClient(create_app())
+
+    res = client.post(
+        "/api/render",
+        json={
+            "source": str(tmp_path),
+            "script_path": str(script_file),
+            "audio_path": str(audio_file),
+            "output": str(out_mp4),
+            "resume": False,
+        },
+    )
+    assert res.status_code == 202
+    job_id = res.json()["job_id"]
+
+    with client.stream("GET", f"/api/jobs/{job_id}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+    assert events[-1]["status"] == "error"
+
+    jobs = client.get("/api/jobs").json()["jobs"]
+    failed_job = next(j for j in jobs if j["job_id"] == job_id)
+    assert failed_job["can_retry"] is True
+
+    retried = client.post(f"/api/jobs/{job_id}/retry")
+    assert retried.status_code == 202
+    new_job_id = retried.json()["job_id"]
+    assert new_job_id != job_id
+
+    with client.stream("GET", f"/api/jobs/{new_job_id}/events") as stream:
+        events2 = _parse_sse_events("".join(stream.iter_text()))
+    assert events2[-1]["status"] == "done"
+
+    assert len(seen_cfgs) == 2
+    assert seen_cfgs[0].resume is False
+    assert seen_cfgs[1].resume is True
+    assert seen_cfgs[1].source == seen_cfgs[0].source
+    assert seen_cfgs[1].script_path == seen_cfgs[0].script_path
+    assert seen_cfgs[1].audio_path == seen_cfgs[0].audio_path
+    assert seen_cfgs[1].output == seen_cfgs[0].output
+
+    assert client.post("/api/jobs/nonexistent/retry").status_code == 404
+
+
 
