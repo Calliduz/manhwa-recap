@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manhwa-recap"
+version = "0.1.0"
+description = "Local 9:16 manhwa animation and multi-chapter recap engine"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.6",
+    "opencv-python",
+    "Pillow",
+    "numpy",
+    "onnxruntime",
+    "av",
+    "edge-tts",
+    "python-dotenv",
+    "httpx",
+    "fastapi",
+    "uvicorn",
+    "moderngl",
+]
+
+[project.optional-dependencies]
+director = ["google-genai"]
+align = ["faster-whisper"]
+kokoro = ["kokoro-onnx"]
+dev = ["pytest"]
+
+[project.scripts]
+manhwa-recap = "manhwa_recap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
