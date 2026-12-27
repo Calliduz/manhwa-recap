@@ -26,6 +26,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     p_ui.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
     p_ui.add_argument("--no-browser", action="store_true", help="Do not open a browser tab automatically.")
+    p_ui.add_argument(
+        "--app",
+        action="store_true",
+        help="Launch silently in standalone desktop app mode.",
+    )
+    p_ui.add_argument(
+        "--install-shortcut",
+        dest="install_shortcut",
+        action="store_true",
+        help="Create a Desktop shortcut for Manhwa Recap Studio.",
+    )
 
     # render
     p_render = sub.add_parser("render", help="Render a chapter or series into a 9:16 MP4.")
@@ -91,6 +102,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--fast-inpaint", action="store_true", help="Use fast OpenCV inpainting instead of LaMa.")
     p_render.add_argument("--hq-seg", action="store_true", help="Use BiRefNet_lite segmentation.")
     p_render.add_argument("--resume", action="store_true", help="Resume from verified checkpoint segments.")
+    p_render.add_argument(
+        "--clean-work",
+        dest="clean_work",
+        action="store_true",
+        help="Remove temporary .work directory after final MP4 is verified.",
+    )
 
     # prep-prompt
     p_prep = sub.add_parser(
@@ -133,6 +150,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "ui":
             # Lazy import because Task 10 provides manhwa_recap.ui.server.
+            if getattr(args, "install_shortcut", False):
+                from manhwa_recap.ui.launcher import create_desktop_shortcut
+
+                lnk = create_desktop_shortcut(port=args.port)
+                print(f"Created shortcut: {lnk}")
+                return 0
+            if getattr(args, "app", False):
+                from manhwa_recap.ui.launcher import launch_desktop_app
+
+                launch_desktop_app(port=args.port)
+                return 0
+
             from manhwa_recap.ui.server import launch_ui
 
             launch_ui(host=args.host, port=args.port, open_browser=not args.no_browser)
@@ -222,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                 fast_inpaint=args.fast_inpaint,
                 hq_seg=args.hq_seg,
                 resume=args.resume,
+                clean_work=args.clean_work,
             )
             out_path = run_pipeline(cfg, progress_cb=_print_progress)
             print(f"Done: {out_path}")

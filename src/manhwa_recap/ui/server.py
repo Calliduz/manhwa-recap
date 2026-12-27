@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from manhwa_recap.config import (
     CACHE_DIR,
+    default_output_dir,
     delete_series_profile,
     load_env_keys,
     load_series_profiles,
@@ -53,6 +54,11 @@ from manhwa_recap.tts import (
     estimate_tts_usage,
     list_voices,
 )
+from manhwa_recap.ui.launcher import (
+    ensure_studio_icon,
+    is_studio_running,
+    open_studio_window,
+)
 from pydantic import ValidationError
 
 KNOWN_SECRET_KEYS: tuple[str, ...] = (
@@ -74,7 +80,10 @@ MAX_UPLOAD_BYTES: int = 512 * 1024 * 1024  # 512 MB
 _ENV_KEY_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
-_STATIC_INDEX: Path = Path(__file__).resolve().parent / "static" / "index.html"
+_STATIC_DIR: Path = Path(__file__).resolve().parent / "static"
+_STATIC_INDEX: Path = _STATIC_DIR / "index.html"
+_STATIC_CSS: Path = _STATIC_DIR / "studio.css"
+_STATIC_JS: Path = _STATIC_DIR / "studio.js"
 _KEEPALIVE_INTERVAL_S = 15.0
 
 
@@ -110,6 +119,7 @@ class RenderRequest(BaseModel):
     fast_inpaint: bool = False
     hq_seg: bool = False
     resume: bool = False
+    clean_work: bool = False
 
 
 class SeriesProfileRequest(BaseModel):
@@ -128,6 +138,7 @@ class SeriesProfileRequest(BaseModel):
     caption_style: Literal["outline", "pill"] = "outline"
     captions: bool = True
     karaoke: bool = True
+    clean_work: bool = False
     output_dir: str | None = None
     last_source: str | None = None
 
@@ -146,6 +157,19 @@ class OpenFolderRequest(BaseModel):
 
     path: str | None = None
     job_id: str | None = None
+
+
+class PickFolderRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/pick-folder``."""
+
+    title: str = "Select Folder"
+    initial_dir: str | None = None
+
+
+class ShutdownRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/shutdown``."""
+
+    force: bool = False
 
 
 class InspectRequest(BaseModel):
@@ -325,11 +349,78 @@ def _upload_root() -> Path:
     return root.resolve()
 
 
+_PROTECTED_OUTPUT_EXTS: frozenset[str] = frozenset({".mp4", ".srt"})
+
+
 def _prep_root() -> Path:
     override = os.environ.get("MANHWA_RECAP_PREP_DIR", "").strip()
     root = Path(override).expanduser() if override else (CACHE_DIR / "prep_prompts")
     root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _protected_cache_paths() -> set[Path]:
+    protected: set[Path] = set()
+    for profile in load_series_profiles(None).values():
+        bgm = str(profile.get("bgm_path") or "").strip()
+        if bgm:
+            try:
+                protected.add(Path(bgm).expanduser().resolve())
+            except OSError:
+                continue
+    return protected
+
+
+def _scan_cache_entries() -> tuple[list[tuple[Path, int]], int]:
+    upload_dir = _upload_root()
+    prep_dir = _prep_root()
+    protected_paths = _protected_cache_paths()
+
+    roots: list[tuple[Path, bool]] = [(upload_dir, True)]
+    if prep_dir != upload_dir:
+        roots.append((prep_dir, False))
+
+    entries: list[tuple[Path, int]] = []
+    preserved_outputs = 0
+    for root, protect_outputs in roots:
+        if not root.is_dir():
+            continue
+        for child in root.iterdir():
+            resolved = child.resolve()
+            if protect_outputs and child.is_file() and child.suffix.lower() in _PROTECTED_OUTPUT_EXTS:
+                preserved_outputs += 1
+                continue
+            if resolved in protected_paths:
+                continue
+            entries.append((child, _dir_size_bytes(child)))
+    return entries, preserved_outputs
 
 
 def _parse_beat_sheets_payload(parsed: Any) -> list[BeatSheet]:
@@ -483,6 +574,58 @@ def _validate_open_path(raw_path: str) -> Path:
     if not resolved.exists():
         raise HTTPException(status_code=404, detail=f"Path does not exist: {resolved}")
     return resolved.parent if resolved.is_file() else resolved
+
+
+_UPLOAD_UUID_PREFIX_RE = re.compile(r"^[0-9a-f]{12}_", re.IGNORECASE)
+
+
+def _clean_upload_stem(stem: str) -> str:
+    cleaned = _UPLOAD_UUID_PREFIX_RE.sub("", (stem or "").strip())
+    return _SAFE_STEM_RE.sub("_", cleaned).strip("._-") or "chapter"
+
+
+def _pick_folder_native(title: str = "Select Folder", initial_dir: str | None = None) -> str | None:
+    """Open a native OS folder dialog in a clean subprocess so Tk never touches worker threads."""
+    script = (
+        "import sys, tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "root = tk.Tk()\n"
+        "root.withdraw()\n"
+        "root.attributes('-topmost', True)\n"
+        "kwargs = {'title': sys.argv[1]}\n"
+        "if len(sys.argv) > 2 and sys.argv[2]:\n"
+        "    kwargs['initialdir'] = sys.argv[2]\n"
+        "p = filedialog.askdirectory(**kwargs)\n"
+        "root.destroy()\n"
+        "if p:\n"
+        "    print(p)\n"
+    )
+    init = ""
+    if initial_dir:
+        cand = Path(initial_dir).expanduser()
+        if cand.is_file():
+            cand = cand.parent
+        if cand.is_dir():
+            init = str(cand.resolve())
+    proc = subprocess.run(
+        [sys.executable, "-c", script, title or "Select Folder", init],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        shell=False,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "Folder picker failed.")
+    chosen = proc.stdout.strip()
+    return chosen or None
+
+
+def _schedule_server_shutdown(delay_s: float = 0.25) -> None:
+    """Exit the local studio server cleanly shortly after the HTTP response flushes."""
+    timer = threading.Timer(delay_s, lambda: os._exit(0))
+    timer.daemon = True
+    timer.start()
 
 
 def _open_directory(folder: Path) -> None:
@@ -698,7 +841,7 @@ def create_app() -> FastAPI:
             if not resolved_output:
                 raw_lbl = (req.label or "").strip() or f"combined_{len(source_list)}ch_{job_id}"
                 safe_lbl = _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-") or f"combined_{job_id}"
-                resolved_output = str((_upload_root() / f"{safe_lbl}_9x16.mp4").resolve())
+                resolved_output = str((default_output_dir() / f"{safe_lbl}_9x16.mp4").resolve())
         elif len(source_list) == 1:
             source = source_list[0]
         else:
@@ -706,6 +849,17 @@ def create_app() -> FastAPI:
 
         if not source:
             raise HTTPException(status_code=400, detail="Source path or URI is required.")
+
+        if not resolved_output:
+            try:
+                src_p = Path(source).expanduser().resolve()
+                upload_root = _upload_root()
+                if src_p.exists() and (src_p.parent == upload_root or upload_root in src_p.parents):
+                    stem_raw = src_p.stem if src_p.is_file() else src_p.name
+                    clean_stem = _clean_upload_stem(stem_raw)
+                    resolved_output = str((default_output_dir() / f"{clean_stem}_9x16.mp4").resolve())
+            except OSError:
+                pass
 
         pron_path = req.pronunciations_path
         if req.pronunciations:
@@ -746,6 +900,7 @@ def create_app() -> FastAPI:
             fast_inpaint=req.fast_inpaint,
             hq_seg=req.hq_seg,
             resume=req.resume,
+            clean_work=req.clean_work,
         )
 
     def _enqueue_config(
@@ -810,6 +965,44 @@ def create_app() -> FastAPI:
             content=_STATIC_INDEX.read_text(encoding="utf-8"),
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/static/studio.css")
+    def studio_css() -> FileResponse:
+        if not _STATIC_CSS.is_file():
+            raise HTTPException(status_code=404, detail="studio.css not found.")
+        return FileResponse(
+            path=str(_STATIC_CSS),
+            media_type="text/css; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/static/studio.js")
+    def studio_js() -> FileResponse:
+        if not _STATIC_JS.is_file():
+            raise HTTPException(status_code=404, detail="studio.js not found.")
+        return FileResponse(
+            path=str(_STATIC_JS),
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/favicon.ico")
+    def favicon() -> FileResponse:
+        try:
+            ico = ensure_studio_icon()
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"Icon unavailable: {exc}") from exc
+        if not ico.is_file():
+            raise HTTPException(status_code=404, detail="Icon not found.")
+        return FileResponse(path=str(ico), media_type="image/x-icon")
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {
+            "status": "ok",
+            "app": "manhwa-recap-studio",
+            "default_output_dir": str(default_output_dir()),
+        }
 
     @app.get("/api/sources")
     def get_sources() -> dict[str, list[dict[str, str]]]:
@@ -1307,14 +1500,26 @@ def create_app() -> FastAPI:
                 out_override: str | None = item.output
                 if not out_override:
                     src_p = Path(src).expanduser()
-                    base_dir = (
-                        Path(req.output_dir).expanduser().resolve()
-                        if req.output_dir
-                        else (src_p.parent.resolve() if src_p.exists() else Path.cwd().resolve())
-                    )
+                    upload_root = _upload_root()
+                    in_uploads = False
+                    if src_p.exists():
+                        try:
+                            sr_p = src_p.resolve()
+                            in_uploads = sr_p.parent == upload_root or upload_root in sr_p.parents
+                        except OSError:
+                            in_uploads = False
+                    if req.output_dir:
+                        base_dir = Path(req.output_dir).expanduser().resolve()
+                    elif in_uploads:
+                        base_dir = default_output_dir()
+                    elif src_p.exists():
+                        base_dir = src_p.parent.resolve()
+                    else:
+                        base_dir = default_output_dir()
                     stem_raw = src_p.stem if src_p.is_file() else src_p.name
+                    clean_stem = _clean_upload_stem(stem_raw) if in_uploads else (stem_raw or "chapter")
                     out_override = str(
-                        _unique_output_path(base_dir, f"{stem_raw or 'chapter'}_9x16", used_outputs)
+                        _unique_output_path(base_dir, f"{clean_stem}_9x16", used_outputs)
                     )
                 else:
                     cand = Path(out_override).expanduser().resolve()
@@ -1596,6 +1801,91 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Rendered video is not available yet.")
         return FileResponse(path=str(out_path), media_type="video/mp4", filename=out_path.name)
 
+    @app.get("/api/cache/stats")
+    def get_cache_stats() -> dict[str, int]:
+        entries, preserved_outputs = _scan_cache_entries()
+        total_bytes = sum(size for _, size in entries)
+        return {
+            "reclaimable_bytes": total_bytes,
+            "item_count": len(entries),
+            "preserved_output_count": preserved_outputs,
+        }
+
+    @app.post("/api/cache/clear")
+    def clear_cache() -> dict[str, int]:
+        with jobs_lock:
+            has_active = any(not job.done for job in jobs.values())
+        if has_active:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot clear cache while render jobs are running or queued.",
+            )
+
+        entries, preserved_outputs = _scan_cache_entries()
+        removed_items = 0
+        freed_bytes = 0
+        for path, size in entries:
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+                if not path.exists():
+                    removed_items += 1
+                    freed_bytes += size
+            except OSError:
+                continue
+
+        with jobs_lock:
+            for job in jobs.values():
+                if job.done:
+                    with job.lock:
+                        job.request_config = None
+
+        remaining_entries, remaining_preserved = _scan_cache_entries()
+        return {
+            "removed_items": removed_items,
+            "freed_bytes": freed_bytes,
+            "preserved_outputs": remaining_preserved if remaining_preserved else preserved_outputs,
+            "reclaimable_bytes": sum(size for _, size in remaining_entries),
+        }
+
+    @app.post("/api/open-outputs")
+    def open_outputs() -> dict[str, str]:
+        folder = default_output_dir()
+        try:
+            _open_directory(folder)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to open outputs folder: {exc}") from exc
+        return {"opened": str(folder)}
+
+    @app.post("/api/pick-folder")
+    def pick_folder(req: PickFolderRequest | None = None) -> dict[str, Any]:
+        payload = req or PickFolderRequest()
+        try:
+            chosen = _pick_folder_native(title=payload.title, initial_dir=payload.initial_dir)
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="Folder picker timed out.") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not open folder picker: {exc}") from exc
+        if not chosen:
+            return {"path": None, "cancelled": True}
+        return {"path": chosen, "cancelled": False}
+
+    @app.post("/api/shutdown")
+    def shutdown_server(req: ShutdownRequest | None = None) -> dict[str, str]:
+        payload = req or ShutdownRequest()
+        if not payload.force:
+            with jobs_lock:
+                has_active = any(not job.done for job in jobs.values())
+            if has_active:
+                raise HTTPException(
+                    status_code=409,
+                    detail="A render job is currently active or queued. Cancel it first or confirm force quit.",
+                )
+        _schedule_server_shutdown()
+        return {"status": "shutting_down"}
+
     @app.post("/api/open-folder")
     def open_folder(req: OpenFolderRequest) -> dict[str, str]:
         if req.job_id:
@@ -1633,7 +1923,10 @@ def launch_ui(
     app = create_app()
     if open_browser:
         url = f"http://127.0.0.1:{port}"
-        timer = threading.Timer(0.6, lambda: webbrowser.open(url))
+        if is_studio_running(port):
+            open_studio_window(url)
+            return
+        timer = threading.Timer(0.6, lambda: open_studio_window(url))
         timer.daemon = True
         timer.start()
 

@@ -570,3 +570,66 @@ def test_mood_matched_transitions_and_blending():
         out = _blend_transition_frame(prev_f, cur_f, 2, 6, style)
         assert out.shape == cur_f.shape and out.dtype == np.uint8
         assert 20.0 < float(out.mean()) < 220.0
+
+
+def test_pipeline_clean_work_removes_work_dir_only_when_enabled(tmp_path: Path, monkeypatch):
+    ch = tmp_path / "ch01"
+    ch.mkdir()
+    _write_synthetic_panel(ch / "001.png", color_bgr=(120, 120, 200))
+    script = tmp_path / "beats.json"
+    script.write_text(
+        BeatSheet(
+            series_title="CleanTest",
+            chapter_id="ch01",
+            beats=[Beat(id="b01", panels=["001_01"], text="Short beat.", mood="calm")],
+        ).model_dump_json(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "manhwa_recap.pipeline.synthesize_chapter",
+        lambda beat_sheet, *a, **k: [
+            SynthesizedBeat(
+                beat_id=beat_sheet.beats[0].id,
+                audio_path=tmp_path / "a.wav",
+                pcm=np.zeros((2, 44100), dtype=np.float32),
+                duration_s=1.0,
+                words=[],
+            )
+        ],
+    )
+
+    work_keep = tmp_path / "work_keep"
+    out_keep = tmp_path / "keep.mp4"
+    run_pipeline(
+        RenderConfig(
+            source=str(ch),
+            output=str(out_keep),
+            work_dir=str(work_keep),
+            mode="recap",
+            fast=True,
+            script_path=str(script),
+            encoder="x264",
+            renderer="cpu",
+            clean_work=False,
+        )
+    )
+    assert out_keep.is_file() and work_keep.is_dir()
+
+    work_clean = tmp_path / "work_clean"
+    out_clean = tmp_path / "clean.mp4"
+    run_pipeline(
+        RenderConfig(
+            source=str(ch),
+            output=str(out_clean),
+            work_dir=str(work_clean),
+            mode="recap",
+            fast=True,
+            script_path=str(script),
+            encoder="x264",
+            renderer="cpu",
+            clean_work=True,
+        )
+    )
+    assert out_clean.is_file() and verify_segment_file(out_clean)
+    assert not work_clean.exists()
+

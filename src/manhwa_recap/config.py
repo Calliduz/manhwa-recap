@@ -17,9 +17,11 @@ CACHE_DIR: Path = APP_HOME / "cache"
 SFX_DIR: Path = APP_HOME / "sfx"
 FONTS_DIR: Path = APP_HOME / "fonts"
 PROFILES_PATH: Path = APP_HOME / "profiles.json"
+DEFAULT_OUTPUT_DIR: Path = Path.home() / "Videos" / "Manhwa Recap Studio"
 
 ENV_PATH_VAR = "MANHWA_RECAP_ENV_PATH"
 PROFILES_PATH_VAR = "MANHWA_RECAP_PROFILES_PATH"
+OUTPUT_DIR_VAR = "MANHWA_RECAP_OUTPUT_DIR"
 
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
@@ -94,6 +96,14 @@ def mask_secret(value: str) -> str:
 def resolution_for(fast: bool) -> tuple[int, int]:
     """Return the strictly 9:16 (width, height) output preset."""
     return (720, 1280) if fast else (1080, 1920)
+
+
+def default_output_dir() -> Path:
+    """Return the default folder for exported MP4/SRT files, creating it if needed."""
+    override = os.environ.get(OUTPUT_DIR_VAR, "").strip()
+    target = Path(override).expanduser() if override else DEFAULT_OUTPUT_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    return target.resolve()
 
 
 def _resolve_profiles_path(path: Path | None = None) -> Path:

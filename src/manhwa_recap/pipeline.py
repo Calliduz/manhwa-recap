@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import threading
 import time
 from typing import Any, Callable
@@ -1276,6 +1277,15 @@ def run_pipeline(
     if cfg.captions:
         final_chunks = chunk_captions(all_words) if all_words else []
         write_srt(final_chunks, out_mp4.with_suffix(".srt"))
+
+    if cfg.clean_work and verify_segment_file(out_mp4):
+        work_resolved = work_dir.resolve()
+        out_resolved = out_mp4.resolve()
+        if (
+            work_resolved != out_resolved.parent
+            and work_resolved not in out_resolved.parents
+        ):
+            shutil.rmtree(work_resolved, ignore_errors=True)
 
     _emit(
         ProgressEvent(

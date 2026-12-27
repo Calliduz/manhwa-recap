@@ -19,28 +19,51 @@ def test_ui_index_and_sources_endpoints():
     client = TestClient(create_app())
     r = client.get("/")
     assert r.status_code == 200
+    css = client.get("/static/studio.css")
+    assert css.status_code == 200
+    js = client.get("/static/studio.js")
+    assert js.status_code == 200
+
     assert "Manhwa Recap Studio" in r.text
     # No external CDN stylesheets or scripts
     assert not re.search(r'<(?:script|link)[^>]+(?:src|href)=["\']https?://', r.text, re.I)
+
+    combined = r.text + "\n" + css.text + "\n" + js.text
     # Required accessibility & motion craft details
     assert "<dialog" in r.text
-    assert "prefers-reduced-motion" in r.text
-    assert "scale(0.97)" in r.text
-    assert "@media (hover: hover) and (pointer: fine)" in r.text
+    assert "prefers-reduced-motion" in combined
+    assert "scale(0.97)" in combined
+    assert "@media (hover: hover) and (pointer: fine)" in combined
     # Queue, bulk queuing, and auto-clear UX controls
-    assert "queue-panel" in r.text
-    assert "Bulk queue" in r.text
-    assert "clear-composer-btn" in r.text
-    assert "toast-region" in r.text
+    assert "queue-panel" in combined
+    assert "Bulk queue" in combined
+    assert "clear-composer-btn" in combined
+    assert "toast-region" in combined
     assert re.search(r'name="script_mode"\s+value="prompt"\s+checked', r.text)
-    assert "profile-select" in r.text
+    assert "profile-select" in combined
     assert 'name="caption_style"' in r.text
     assert 'name="bulk_mode"' in r.text
-    assert "chapters-per-prompt" in r.text
-    assert "vo-chunk-select" in r.text
-    assert "byo-parts-wrap" in r.text
-    assert "retryJob" in r.text
+    assert "chapters-per-prompt" in combined
+    assert "vo-chunk-select" in combined
+    assert "byo-parts-wrap" in combined
+    assert "retryJob" in combined
+    assert "opt-clean-work" in combined
+    assert "clear-cache-btn" in combined
+    assert "pick-source-folder-btn" in combined
+    assert "pick-output-folder-btn" in combined
+    assert "open-outputs-btn" in combined
+    assert "quit-studio-btn" in combined
+    assert "readiness-bar" in combined
+    assert 'name="voice_mode"' in r.text
+    assert "stage-caption-box" in combined
+    assert "stage-safe-zones" in combined
     assert re.search(r'id="byo-file-input"[^>]*\bmultiple\b', r.text)
+
+    # Automated DOM-ID integrity check: every el("...") in studio.js must exist in index.html
+    html_ids = set(re.findall(r'\bid="([^"]+)"', r.text))
+    js_els = set(re.findall(r'\bel\("([^"]+)"\)', js.text))
+    missing_ids = sorted(js_els - html_ids)
+    assert not missing_ids, f"studio.js references missing HTML IDs: {missing_ids}"
 
     s = client.get("/api/sources")
     assert s.status_code == 200
@@ -941,6 +964,156 @@ def test_retry_failed_job_preserves_config_and_enables_resume(tmp_path, monkeypa
     assert seen_cfgs[1].output == seen_cfgs[0].output
 
     assert client.post("/api/jobs/nonexistent/retry").status_code == 404
+
+
+def test_cache_stats_and_clear_preserves_outputs_and_blocks_active_jobs(tmp_path, monkeypatch):
+    upload_dir = tmp_path / "uploads"
+    prep_dir = tmp_path / "prep"
+    upload_dir.mkdir()
+    prep_dir.mkdir()
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setenv("MANHWA_RECAP_PREP_DIR", str(prep_dir))
+    monkeypatch.setenv("MANHWA_RECAP_PROFILES_PATH", str(tmp_path / "profiles.json"))
+
+    # Reclaimable temp items
+    cbz = upload_dir / "temp_ch1.cbz"
+    cbz.write_bytes(b"z" * 1024)
+    work_dir = upload_dir / ".temp_9x16_work"
+    work_dir.mkdir()
+    (work_dir / "seg.mp4").write_bytes(b"s" * 2048)
+    prep_sub = prep_dir / "prep_abc"
+    prep_sub.mkdir()
+    (prep_sub / "sheet_01.jpg").write_bytes(b"j" * 512)
+
+    # Preserved finished outputs and profile BGM
+    final_mp4 = upload_dir / "finished.mp4"
+    final_mp4.write_bytes(b"mp4")
+    final_srt = upload_dir / "finished.srt"
+    final_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+    profile_bgm = upload_dir / "series_bgm.mp3"
+    profile_bgm.write_bytes(b"bgm")
+
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_pipeline(cfg, progress_cb=None, cancel_event=None):
+        started.set()
+        gate.wait(timeout=3.0)
+        return final_mp4
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", slow_pipeline)
+    client = TestClient(create_app())
+
+    # Save profile referencing profile_bgm
+    assert client.post(
+        "/api/profiles",
+        json={"name": "TestSeries", "bgm_path": str(profile_bgm)},
+    ).status_code == 200
+
+    stats = client.get("/api/cache/stats").json()
+    assert stats["reclaimable_bytes"] == 1024 + 2048 + 512
+    assert stats["item_count"] == 3
+    assert stats["preserved_output_count"] == 2
+
+    # Active render blocks cache clearing with 409
+    r = client.post("/api/render", json={"source": str(tmp_path), "output": str(final_mp4)})
+    assert r.status_code == 202
+    assert started.wait(timeout=3.0)
+    assert client.post("/api/cache/clear").status_code == 409
+
+    # Finish job -> clear succeeds, preserves outputs & profile BGM
+    gate.set()
+    with client.stream("GET", f"/api/jobs/{r.json()['job_id']}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+    assert events[-1]["status"] == "done"
+
+    cleared = client.post("/api/cache/clear")
+    assert cleared.status_code == 200
+    body = cleared.json()
+    assert body["removed_items"] == 3
+    assert body["freed_bytes"] == 1024 + 2048 + 512
+    assert body["reclaimable_bytes"] == 0
+    assert body["preserved_outputs"] == 2
+
+    assert not cbz.exists()
+    assert not work_dir.exists()
+    assert not prep_sub.exists()
+    assert final_mp4.is_file()
+    assert final_srt.is_file()
+    assert profile_bgm.is_file()
+
+
+def test_desktop_polish_endpoints_and_default_outputs(tmp_path, monkeypatch):
+    from manhwa_recap.ui.launcher import ensure_studio_icon
+
+    out_dir = tmp_path / "Videos" / "Manhwa Recap Studio"
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    monkeypatch.setenv("MANHWA_RECAP_OUTPUT_DIR", str(out_dir))
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+
+    # Icon generator creates a valid multi-size .ico
+    ico = ensure_studio_icon(tmp_path / "test_studio.ico", overwrite=True)
+    assert ico.is_file() and ico.stat().st_size > 100
+
+    opened = []
+    shutdown_called = []
+    monkeypatch.setattr("manhwa_recap.ui.server._open_directory", lambda p: opened.append(p))
+    monkeypatch.setattr("manhwa_recap.ui.server._schedule_server_shutdown", lambda: shutdown_called.append(True))
+    monkeypatch.setattr(
+        "manhwa_recap.ui.server._pick_folder_native",
+        lambda title, initial_dir: str(tmp_path / "picked") if "Manhwa" in title else None,
+    )
+
+    seen_cfgs = []
+
+    def fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        seen_cfgs.append(cfg)
+        Path(cfg.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg.output).write_bytes(b"mp4")
+        return Path(cfg.output)
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", fake_pipeline)
+    client = TestClient(create_app())
+
+    # Health & favicon
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["app"] == "manhwa-recap-studio"
+    assert Path(h.json()["default_output_dir"]).resolve() == out_dir.resolve()
+    assert client.get("/favicon.ico").status_code == 200
+
+    # Open default outputs folder
+    assert client.post("/api/open-outputs").status_code == 200
+    assert opened[-1].resolve() == out_dir.resolve()
+
+    # Folder picker (selection + cancel)
+    picked = client.post("/api/pick-folder", json={"title": "Select Manhwa Folder"})
+    assert picked.status_code == 200
+    assert picked.json() == {"path": str(tmp_path / "picked"), "cancelled": False}
+    cancelled = client.post("/api/pick-folder", json={"title": "Select Export Folder"})
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"path": None, "cancelled": True}
+
+    # Uploaded archive defaults output into default_output_dir with UUID prefix stripped
+    cbz = upload_dir / "abcdef012345_Chapter_1.cbz"
+    cbz.write_bytes(b"zip")
+    r = client.post("/api/render", json={"source": str(cbz), "source_id": "archive"})
+    assert r.status_code == 202
+    with client.stream("GET", f"/api/jobs/{r.json()['job_id']}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+    assert events[-1]["status"] == "done"
+    out_p = Path(seen_cfgs[0].output)
+    assert out_p.parent.resolve() == out_dir.resolve()
+    assert out_p.name == "Chapter_1_9x16.mp4"
+
+    # Shutdown succeeds when idle
+    sd = client.post("/api/shutdown", json={"force": False})
+    assert sd.status_code == 200
+    assert sd.json()["status"] == "shutting_down"
+    assert shutdown_called == [True]
+
+
 
 
 

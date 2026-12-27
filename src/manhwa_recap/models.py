@@ -186,4 +186,5 @@ class RenderConfig(BaseModel):
     fast_inpaint: bool = False
     hq_seg: bool = False
     resume: bool = False
+    clean_work: bool = False
     split_parts: int | None = None

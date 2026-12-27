@@ -5,1683 +5,348 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Manhwa Recap Studio</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg-canvas: #0f1115;
-      --bg-surface: #161920;
-      --bg-surface-2: #12151b;
-      --bg-control: #1c2029;
-      --bg-control-hover: #242936;
-      --border-subtle: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --text-primary: #eef0f4;
-      --text-secondary: #a8b0bf;
-      --text-muted: #8a94a6;
-      --accent: #f08c42;
-      --accent-hover: #f79d58;
-      --accent-soft: rgba(240, 140, 66, 0.14);
-      --accent-border: rgba(240, 140, 66, 0.34);
-      --accent-ink: #170e07;
-      --ok: #38b780;
-      --ok-soft: rgba(56, 183, 128, 0.14);
-      --ok-text: #86e3b9;
-      --danger: #ef6461;
-      --danger-soft: rgba(239, 100, 97, 0.14);
-      --danger-text: #f7a19f;
-      --warn: #e5a93c;
-      --warn-soft: rgba(229, 169, 60, 0.14);
-      --warn-text: #f2cb79;
-      --radius-sm: 6px;
-      --radius-md: 10px;
-      --radius-lg: 14px;
-      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-      --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-      --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-mono: "Cascadia Code", "SFMono-Regular", ui-monospace, Consolas, monospace;
-      --scrollbar-track: #12151b;
-      --scrollbar-thumb: #4b5466;
-      accent-color: var(--accent);
-      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-    }
-
-    @supports not (scrollbar-color: auto) {
-      * {
-        scrollbar-width: auto;
-      }
-      ::-webkit-scrollbar {
-        width: 12px;
-        height: 12px;
-      }
-      ::-webkit-scrollbar-track {
-        background: var(--scrollbar-track);
-      }
-      ::-webkit-scrollbar-thumb {
-        background: var(--scrollbar-thumb);
-        border: 3px solid var(--scrollbar-track);
-        border-radius: 6px;
-      }
-    }
-
-    *,
-    *::before,
-    *::after {
-      box-sizing: border-box;
-    }
-
-    ::selection {
-      background: rgba(240, 140, 66, 0.32);
-      color: var(--text-primary);
-    }
-
-    html,
-    body {
-      margin: 0;
-      min-height: 100%;
-      background: var(--bg-canvas);
-      color: var(--text-primary);
-      font-family: var(--font-sans);
-      font-size: 14px;
-      line-height: 1.45;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    a {
-      color: var(--accent);
-      text-underline-offset: 3px;
-    }
-
-    :focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-
-    /* Top app bar */
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 12px 24px;
-      background: rgba(15, 17, 21, 0.92);
-      border-bottom: 1px solid var(--border-subtle);
-      backdrop-filter: blur(10px);
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-
-    .brand-mark {
-      width: 28px;
-      height: 28px;
-      border-radius: 7px;
-      display: grid;
-      place-items: center;
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid var(--accent-border);
-      flex-shrink: 0;
-    }
-
-    .brand h1 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 650;
-      letter-spacing: -0.015em;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .topbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-shrink: 0;
-    }
-
-    .engine-state {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 12px;
-      color: var(--text-secondary);
-      white-space: nowrap;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .state-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 999px;
-      background: var(--text-muted);
-      transition: background-color 180ms var(--ease-out);
-    }
-
-    .state-dot[data-state="running"] {
-      background: var(--accent);
-    }
-
-    .state-dot[data-state="done"] {
-      background: var(--ok);
-    }
-
-    .state-dot[data-state="error"] {
-      background: var(--danger);
-    }
-
-    /* Main workspace layout */
-    .workspace {
-      display: grid;
-      grid-template-columns: minmax(0, 1.15fr) minmax(330px, 0.85fr);
-      gap: 28px;
-      max-width: 1320px;
-      margin: 0 auto;
-      padding: 22px 24px 48px;
-      align-items: start;
-    }
-
-    .controls-col {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-
-    .section {
-      padding: 20px 0;
-      border-top: 1px solid var(--border-subtle);
-    }
-
-    .section:first-child {
-      padding-top: 4px;
-      border-top: 0;
-    }
-
-    .section-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-
-    .section-head h2 {
-      margin: 0;
-      font-size: 14px;
-      font-weight: 620;
-      letter-spacing: -0.01em;
-      color: var(--text-primary);
-    }
-
-    .section-hint {
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    .field-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .field.span-2 {
-      grid-column: span 2;
-    }
-
-    label.field-label,
-    .field-label {
-      font-size: 12px;
-      font-weight: 550;
-      color: var(--text-secondary);
-    }
-
-    .field-head-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    input[type="text"],
-    input[type="password"],
-    input[type="number"],
-    select,
-    textarea {
-      width: 100%;
-      min-height: 36px;
-      padding: 7px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-control);
-      color: var(--text-primary);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      caret-color: var(--accent);
-      transition-property: background-color, border-color, opacity;
-      transition-duration: 150ms;
-      transition-timing-function: var(--ease-out);
-    }
-
-    input.mono,
-    .mono {
-      font-family: var(--font-mono);
-      font-size: 12px;
-    }
-
-    input::placeholder,
-    textarea::placeholder {
-      color: var(--text-muted);
-    }
-
-    .input-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .input-row > input[type="text"] {
-      flex: 1;
-      min-width: 0;
-    }
-
-    /* Recent source chip */
-    .chip-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      margin-top: 2px;
-    }
-
-    .source-chip {
-      min-height: 28px;
-      padding: 0 10px;
-      border-radius: 999px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      color: var(--text-secondary);
-      font-size: 12px;
-      font-weight: 500;
-      max-width: 100%;
-    }
-
-    .source-chip span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      max-width: 280px;
-    }
-
-    /* Segmented toggle controls */
-    .segmented {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 4px;
-      padding: 3px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .segmented.cols-3 {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    .seg-option {
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 32px;
-      padding: 5px 10px;
-      border-radius: 4px;
-      font-size: 12.5px;
-      font-weight: 500;
-      color: var(--text-secondary);
-      cursor: pointer;
-      user-select: none;
-      text-align: center;
-      transition-property: background-color, color, transform;
-      transition-duration: 150ms;
-      transition-timing-function: var(--ease-out);
-    }
-
-    .seg-option input[type="radio"] {
-      position: absolute;
-      opacity: 0;
-      width: 1px;
-      height: 1px;
-      margin: 0;
-      pointer-events: none;
-    }
-
-    .seg-option:has(:checked) {
-      background: var(--bg-control-hover);
-      color: var(--text-primary);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-    }
-
-    .seg-option:has(:focus-visible) {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-    }
-
-    .seg-option:active {
-      transform: scale(0.97);
-    }
-
-    /* TTS dimmed state when BYO audio is attached */
-    .tts-group {
-      display: contents;
-    }
-
-    .tts-field {
-      transition: opacity 180ms var(--ease-out);
-    }
-
-    .tts-field[data-bypassed="true"] {
-      opacity: 0.48;
-    }
-
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 550;
-      letter-spacing: 0.01em;
-      white-space: nowrap;
-      background: var(--bg-control);
-      color: var(--text-secondary);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .status-pill[data-tone="ok"] {
-      background: var(--ok-soft);
-      color: var(--ok-text);
-      border-color: rgba(56, 183, 128, 0.3);
-    }
-
-    .status-pill[data-tone="accent"] {
-      background: var(--accent-soft);
-      color: var(--accent-hover);
-      border-color: var(--accent-border);
-    }
-
-    .status-pill[data-tone="warn"] {
-      background: var(--warn-soft);
-      color: var(--warn-text);
-      border-color: rgba(229, 169, 60, 0.32);
-    }
-
-    .status-pill[data-tone="error"] {
-      background: var(--danger-soft);
-      color: var(--danger-text);
-      border-color: rgba(239, 100, 97, 0.32);
-    }
-
-    /* Chapter range + bulk split panel */
-    .range-panel {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin-top: 8px;
-      padding: 12px;
-      border-radius: var(--radius-md);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .range-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .range-row input[type="number"] {
-      width: 74px;
-      min-height: 30px;
-      padding: 4px 8px;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-    }
-
-    /* Bulk staged archive list */
-    .bulk-list-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-top: 8px;
-      padding: 12px;
-      border-radius: var(--radius-md);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .bulk-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      max-height: 184px;
-      overflow-y: auto;
-      padding-right: 2px;
-    }
-
-    .bulk-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 6px 10px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-control);
-      border: 1px solid var(--border-subtle);
-      min-width: 0;
-    }
-
-    .bulk-item-name {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-    }
-
-    .bulk-item-meta {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-muted);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .profile-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 12px;
-      margin-bottom: 14px;
-      border-radius: var(--radius-md);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .profile-bar select {
-      flex: 1 1 160px;
-      min-height: 32px;
-    }
-
-    .profile-bar input[type="text"] {
-      flex: 1 1 150px;
-      min-height: 32px;
-    }
-
-    .bulk-item-audio {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--ok-text);
-      max-width: 150px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .estimate-strip {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px 16px;
-      padding: 10px 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-surface);
-      font-size: 12px;
-      color: var(--text-secondary);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .estimate-strip strong {
-      color: var(--text-primary);
-      font-weight: 600;
-    }
-
-    .estimate-meta {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .prompt-box {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      padding: 12px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-surface);
-    }
-
-    .prompt-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    textarea.code-input {
-      min-height: 112px;
-      resize: vertical;
-      line-height: 1.45;
-      font-family: var(--font-mono);
-      font-size: 12px;
-    }
-
-    /* Copy button with inline role="status" feedback bubble */
-    .copy-wrap {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .copy-button .icon-check {
-      display: none;
-    }
-
-    .copy-button[data-copied] .icon-copy {
-      display: none;
-    }
-
-    .copy-button[data-copied] .icon-check {
-      display: block;
-      color: var(--ok-text);
-    }
-
-    .copy-button[data-failed] {
-      border-color: rgba(239, 100, 97, 0.45);
-      color: var(--danger-text);
-    }
-
-    .copy-tip {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--ok-text);
-      opacity: 0;
-      transition: opacity 160ms var(--ease-out);
-      white-space: nowrap;
-    }
-
-    .copy-button[data-copied] + .copy-tip {
-      opacity: 1;
-      color: var(--ok-text);
-    }
-
-    .copy-button[data-failed] + .copy-tip {
-      opacity: 1;
-      color: var(--danger-text);
-    }
-
-    /* Checkbox row */
-    .toggle-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 18px;
-      margin-top: 12px;
-    }
-
-    .check-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
-      color: var(--text-primary);
-      cursor: pointer;
-      user-select: none;
-    }
-
-    .check-label input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      margin: 0;
-      cursor: pointer;
-    }
-
-    /* Buttons */
-    button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      min-height: 36px;
-      padding: 0 14px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-control);
-      color: var(--text-primary);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      font-weight: 550;
-      cursor: pointer;
-      white-space: nowrap;
-      user-select: none;
-      transition-property: transform, background-color, border-color, color, opacity;
-      transition-duration: 150ms;
-      transition-timing-function: var(--ease-out);
-    }
-
-    button:active:not(:disabled) {
-      transform: scale(0.97);
-    }
-
-    button:disabled {
-      opacity: 0.48;
-      cursor: not-allowed;
-    }
-
-    button.primary {
-      background: var(--accent);
-      border-color: transparent;
-      color: var(--accent-ink);
-      font-weight: 650;
-      min-height: 40px;
-      padding: 0 20px;
-    }
-
-    button.ghost {
-      background: transparent;
-      border-color: var(--border-subtle);
-      color: var(--text-secondary);
-    }
-
-    button.danger {
-      background: var(--danger-soft);
-      border-color: rgba(239, 100, 97, 0.3);
-      color: var(--danger-text);
-    }
-
-    button.compact {
-      min-height: 30px;
-      padding: 0 10px;
-      font-size: 12px;
-    }
-
-    button.icon-btn {
-      min-width: 28px;
-      min-height: 28px;
-      padding: 0 6px;
-    }
-
-    button svg {
-      width: 15px;
-      height: 15px;
-      flex-shrink: 0;
-    }
-
-    /* Hover gated strictly for fine pointers */
-    @media (hover: hover) and (pointer: fine) {
-      button:hover:not(:disabled) {
-        background: var(--bg-control-hover);
-        border-color: var(--border-strong);
-      }
-      button.primary:hover:not(:disabled) {
-        background: var(--accent-hover);
-        border-color: transparent;
-      }
-      button.ghost:hover:not(:disabled) {
-        background: var(--bg-control);
-        color: var(--text-primary);
-      }
-      button.danger:hover:not(:disabled) {
-        background: rgba(239, 100, 97, 0.24);
-        border-color: rgba(239, 100, 97, 0.48);
-      }
-      input[type="text"]:hover,
-      input[type="password"]:hover,
-      input[type="number"]:hover,
-      select:hover,
-      textarea:hover {
-        border-color: var(--border-strong);
-      }
-      .seg-option:hover:not(:has(:checked)) {
-        color: var(--text-primary);
-        background: rgba(255, 255, 255, 0.04);
-      }
-      .dropzone:hover {
-        border-color: var(--border-strong);
-        background: #1a1e27;
-      }
-      .queue-item:hover {
-        border-color: var(--border-strong);
-      }
-    }
-
-    /* Drag-and-drop upload zones */
-    .dropzone {
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 13px 15px;
-      border-radius: var(--radius-md);
-      border: 1px dashed var(--border-strong);
-      background: var(--bg-surface);
-      cursor: pointer;
-      transition-property: background-color, border-color, transform;
-      transition-duration: 160ms;
-      transition-timing-function: var(--ease-out);
-    }
-
-    .dropzone[data-dragover="true"] {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-
-    .dropzone:active {
-      transform: scale(0.99);
-    }
-
-    .dropzone-main {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-
-    .dropzone-icon {
-      color: var(--accent);
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
-    }
-
-    .dropzone-copy {
-      min-width: 0;
-    }
-
-    .dropzone-title {
-      font-size: 13px;
-      font-weight: 550;
-      color: var(--text-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .dropzone-sub {
-      font-size: 12px;
-      color: var(--text-muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .sr-only-input {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
-      pointer-events: none;
-    }
-
-    .visually-hidden {
-      position: absolute;
-      clip-path: inset(50%);
-      overflow: hidden;
-      width: 1px;
-      height: 1px;
-      margin: -1px;
-      padding: 0;
-      border: 0;
-      white-space: nowrap;
-    }
-
-    /* Collapsible details */
-    details.disclosure {
-      margin-top: 12px;
-      border-top: 1px solid var(--border-subtle);
-      padding-top: 10px;
-    }
-
-    details.disclosure summary {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      cursor: pointer;
-      list-style: none;
-      font-size: 12.5px;
-      font-weight: 550;
-      color: var(--text-secondary);
-      padding: 4px 0;
-      user-select: none;
-      transition: color 150ms var(--ease-out);
-    }
-
-    details.disclosure summary::-webkit-details-marker {
-      display: none;
-    }
-
-    details.disclosure summary::after {
-      content: "+";
-      font-family: var(--font-mono);
-      font-size: 14px;
-      color: var(--text-muted);
-    }
-
-    details.disclosure[open] summary::after {
-      content: "−";
-    }
-
-    .dict-rows {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-top: 10px;
-    }
-
-    .dict-row {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-      gap: 8px;
-      align-items: center;
-    }
-
-    /* Composer action bar */
-    .render-bar {
-      position: sticky;
-      bottom: 0;
-      z-index: 10;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 0 8px;
-      margin-top: 4px;
-      border-top: 1px solid var(--border-subtle);
-      background: linear-gradient(to top, var(--bg-canvas) 78%, rgba(15, 17, 21, 0));
-    }
-
-    .render-meta {
-      font-size: 12px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .render-bar-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-
-    /* Right rail: Compact adaptive preview + live render queue */
-    .monitor-col {
-      position: sticky;
-      top: 72px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      min-width: 0;
-    }
-
-    .monitor-card {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      padding: 12px;
-      border-radius: var(--radius-lg);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .monitor-card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .monitor-card-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--text-secondary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .monitor-frame {
-      position: relative;
-      width: 100%;
-      min-height: 148px;
-      border-radius: var(--radius-md);
-      background: #0a0c10;
-      border: 1px solid var(--border-subtle);
-      overflow: hidden;
-      display: grid;
-      place-items: center;
-    }
-
-    .monitor-frame[data-has-video="true"] {
-      max-width: 260px;
-      aspect-ratio: 9 / 16;
-      min-height: 0;
-      margin: 0 auto;
-      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
-    }
-
-    .monitor-frame video {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      background: #000;
-      display: block;
-    }
-
-    .monitor-empty {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      padding: 20px;
-      text-align: center;
-      color: var(--text-muted);
-    }
-
-    .monitor-empty svg {
-      width: 26px;
-      height: 26px;
-      opacity: 0.65;
-    }
-
-    .monitor-empty strong {
-      font-size: 12.5px;
-      font-weight: 550;
-      color: var(--text-secondary);
-    }
-
-    .monitor-empty span {
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    /* Render Queue panel */
-    .queue-panel {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding: 14px 16px;
-      border-radius: var(--radius-lg);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .queue-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .queue-head-title {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .queue-head h2 {
-      margin: 0;
-      font-size: 13.5px;
-      font-weight: 620;
-      color: var(--text-primary);
-    }
-
-    .queue-summary {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-
-    /* Active progress box */
-    .progress-box {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding: 12px;
-      border-radius: var(--radius-md);
-      background: var(--bg-surface-2);
-      border: 1px solid var(--border-subtle);
-    }
-
-    .progress-top {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .progress-stage {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--text-primary);
-      text-transform: capitalize;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .progress-numbers {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-secondary);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-
-    progress#render-progress {
-      appearance: none;
-      border: 0 solid;
-      width: 100%;
-      height: 7px;
-      border-radius: 999px;
-      background: #232834;
-      overflow: clip;
-      container-type: inline-size;
-      --progress-bar-fill: var(--accent);
-      --progress-bar-radius: 999px;
-      --progress-bar-indeterminate-size: 28%;
-      --progress-bar-indeterminate-animation-duration: 1.4s;
-    }
-
-    progress#render-progress[data-status="done"] {
-      --progress-bar-fill: var(--ok);
-    }
-
-    progress#render-progress[data-status="error"] {
-      --progress-bar-fill: var(--danger);
-    }
-
-    progress#render-progress::-webkit-progress-bar {
-      background: transparent;
-    }
-
-    progress#render-progress::-webkit-progress-value {
-      background: var(--progress-bar-fill);
-      border-radius: var(--progress-bar-radius);
-      transition: inline-size 220ms var(--ease-out);
-      animation: var(--progress-bar-animation, revert-rule);
-    }
-
-    progress#render-progress::-moz-progress-bar {
-      background: var(--progress-bar-fill);
-      border-radius: var(--progress-bar-radius);
-      transition: inline-size 220ms var(--ease-out);
-      animation: var(--progress-bar-animation, revert-rule);
-    }
-
-    progress#render-progress:indeterminate {
-      --progress-bar-animation: progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
-    }
-
-    @keyframes progress-indeterminate {
-      from,
-      to {
-        inline-size: var(--progress-bar-indeterminate-size);
-        margin-right: auto;
-      }
-      from {
-        translate: -100%;
-      }
-      to {
-        translate: 100cqi;
-      }
-    }
-
-    .progress-status {
-      margin: 0;
-      font-size: 12px;
-      color: var(--text-secondary);
-      min-height: 16px;
-      word-break: break-word;
-    }
-
-    .progress-status[data-tone="error"] {
-      color: var(--danger-text);
-    }
-
-    .progress-status[data-tone="done"] {
-      color: var(--ok-text);
-    }
-
-    .progress-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    /* Queue job list */
-    .queue-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      max-height: 360px;
-      overflow-y: auto;
-      padding-right: 2px;
-    }
-
-    .queue-empty {
-      padding: 16px 12px;
-      text-align: center;
-      font-size: 12px;
-      color: var(--text-muted);
-      border-radius: var(--radius-md);
-      border: 1px dashed var(--border-subtle);
-    }
-
-    .queue-item {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      padding: 10px 11px;
-      border-radius: var(--radius-md);
-      background: var(--bg-control);
-      border: 1px solid var(--border-subtle);
-      transition: border-color 150ms var(--ease-out);
-    }
-
-    .queue-item[data-status="running"] {
-      border-color: var(--accent-border);
-      background: rgba(240, 140, 66, 0.06);
-    }
-
-    .queue-item-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .queue-item-title {
-      font-size: 12.5px;
-      font-weight: 580;
-      color: var(--text-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-    }
-
-    .queue-item-sub {
-      font-size: 12px;
-      color: var(--text-muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .queue-item-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-
-    /* Inline notes */
-    .inline-note {
-      margin-top: 6px;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    .inline-note[data-tone="error"] {
-      color: var(--danger-text);
-    }
-
-    .inline-note[data-tone="ok"] {
-      color: var(--ok-text);
-    }
-
-    /* Persistent accessible toast notifications */
-    .toast-region {
-      position: fixed;
-      right: 20px;
-      bottom: 20px;
-      z-index: 60;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      max-width: min(380px, calc(100vw - 32px));
-      pointer-events: none;
-    }
-
-    .toast-item {
-      pointer-events: auto;
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      margin: 0;
-      padding: 11px 13px;
-      border-radius: var(--radius-md);
-      background: #1d222c;
-      color: var(--text-primary);
-      border: 1px solid var(--border-strong);
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
-      font-size: 12.5px;
-      line-height: 1.4;
-      opacity: 1;
-      transform: translateY(0);
-      transition-property: opacity, transform, display, overlay;
-      transition-duration: 200ms;
-      transition-timing-function: var(--ease-out);
-      transition-behavior: allow-discrete;
-    }
-
-    .toast-item[popover] {
-      position: static;
-      inset: auto;
-      width: auto;
-      height: auto;
-    }
-
-    .toast-item[data-tone="ok"] {
-      border-color: rgba(56, 183, 128, 0.4);
-    }
-
-    .toast-item[data-tone="error"] {
-      border-color: rgba(239, 100, 97, 0.45);
-    }
-
-    @starting-style {
-      .toast-item {
-        opacity: 0;
-        transform: translateY(10px);
-      }
-    }
-
-    .toast-item[data-closing="true"] {
-      opacity: 0;
-      transform: translateY(8px);
-    }
-
-    .toast-copy {
-      min-width: 0;
-      word-break: break-word;
-    }
-
-    .toast-close {
-      min-height: 24px;
-      min-width: 24px;
-      padding: 0 5px;
-      border-radius: 4px;
-      background: transparent;
-      border: 1px solid transparent;
-      color: var(--text-muted);
-      font-size: 14px;
-      line-height: 1;
-    }
-
-    /* Native <dialog> settings drawer */
-    dialog#settings-dialog {
-      margin: 0 0 0 auto;
-      padding: 0;
-      width: min(420px, 100vw);
-      max-width: 100vw;
-      height: 100dvh;
-      max-height: 100dvh;
-      border: 0;
-      border-left: 1px solid var(--border-subtle);
-      background: var(--bg-surface);
-      color: var(--text-primary);
-      box-shadow: -20px 0 60px rgba(0, 0, 0, 0.55);
-      opacity: 0;
-      transition-property: opacity, transform, display, overlay;
-      transition-duration: 240ms;
-      transition-timing-function: var(--ease-drawer);
-      transition-behavior: allow-discrete;
-    }
-
-    dialog#settings-dialog:modal {
-      overscroll-behavior: contain;
-    }
-
-    dialog#settings-dialog::backdrop {
-      background: rgba(5, 7, 10, 0);
-      backdrop-filter: blur(2px);
-      overflow: hidden;
-      overscroll-behavior: contain;
-      transition-property: background-color, display, overlay;
-      transition-duration: 220ms;
-      transition-timing-function: var(--ease-out);
-      transition-behavior: allow-discrete;
-    }
-
-    dialog#settings-dialog[open]:where(:not([data-closing])) {
-      display: flex;
-      flex-direction: column;
-      opacity: 1;
-    }
-
-    dialog#settings-dialog[open]:where(:not([data-closing]))::backdrop {
-      background: rgba(5, 7, 10, 0.62);
-    }
-
-    @starting-style {
-      dialog#settings-dialog[open]:where(:not([data-closing])) {
-        opacity: 0;
-      }
-      dialog#settings-dialog[open]:where(:not([data-closing]))::backdrop {
-        background: rgba(5, 7, 10, 0);
-      }
-    }
-
-    @media (prefers-reduced-motion: no-preference) {
-      dialog#settings-dialog {
-        transform: translateX(100%);
-      }
-      dialog#settings-dialog[open]:where(:not([data-closing])) {
-        transform: translateX(0);
-      }
-      @starting-style {
-        dialog#settings-dialog[open]:where(:not([data-closing])) {
-          transform: translateX(100%);
-        }
-      }
-    }
-
-    .drawer-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 18px 20px;
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .drawer-head h2 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 650;
-    }
-
-    .drawer-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    .drawer-note {
-      margin: 0;
-      font-size: 12.5px;
-      color: var(--text-secondary);
-      line-height: 1.5;
-    }
-
-    .key-field {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .key-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .key-badge {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: var(--bg-control);
-      color: var(--text-muted);
-    }
-
-    .key-badge[data-configured="true"] {
-      background: var(--ok-soft);
-      color: var(--ok-text);
-    }
-
-    .drawer-foot {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 8px;
-      padding: 14px 20px;
-      border-top: 1px solid var(--border-subtle);
-    }
-
-    [hidden] {
-      display: none !important;
-    }
-
-    @media (max-width: 960px) {
-      .workspace {
-        grid-template-columns: minmax(0, 1fr);
-        padding: 18px 16px 40px;
-      }
-      .monitor-col {
-        position: static;
-      }
-      .field-grid {
-        grid-template-columns: minmax(0, 1fr);
-      }
-      .field.span-2 {
-        grid-column: span 1;
-      }
-      .segmented.cols-3 {
-        grid-template-columns: minmax(0, 1fr);
-      }
-      .render-bar {
-        flex-wrap: wrap;
-      }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      *,
-      *::before,
-      *::after {
-        transition-duration: 100ms !important;
-      }
-      progress#render-progress {
-        --progress-bar-indeterminate-animation-duration: 10s;
-      }
-      dialog#settings-dialog {
-        transform: none !important;
-      }
-      button:active:not(:disabled),
-      .seg-option:active,
-      .dropzone:active {
-        transform: none !important;
-      }
-      .toast-item {
-        transform: none !important;
-      }
-    }
-  </style>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/static/studio.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="6" y="2.5" width="12" height="19" rx="2.5"/>
-          <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
-        </svg>
-      </div>
-      <h1>Manhwa Recap Studio</h1>
-    </div>
-    <div class="topbar-actions">
-      <div class="engine-state" role="status" aria-live="polite">
-        <span class="state-dot" id="topbar-dot" data-state="idle"></span>
-        <span id="topbar-status">Ready</span>
-      </div>
-      <button type="button" id="open-settings-btn" aria-haspopup="dialog">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="7.5" cy="15.5" r="4.5"/>
-          <path d="M10.7 12.3L21 2"/>
-          <path d="M18 5l3 3"/>
-          <path d="M15 8l2 2"/>
-        </svg>
-        API Keys
-      </button>
-    </div>
-  </header>
+  <div id="boot-error" class="boot-error" role="alert" hidden></div>
 
-  <main class="workspace">
-    <form id="render-form" class="controls-col" autocomplete="off">
-      <!-- Series Profiles -->
-      <div class="profile-bar" aria-label="Series profiles">
-        <label class="visually-hidden" for="profile-select">Saved series profile</label>
-        <select id="profile-select">
-          <option value="">Series profile: None</option>
-        </select>
-        <label class="visually-hidden" for="profile-name-input">Profile name</label>
-        <input type="text" id="profile-name-input" placeholder="Save preset as…" autocorrect="off" autocapitalize="none" spellcheck="false">
-        <button type="button" class="compact" id="save-profile-btn">Save</button>
-        <button type="button" class="compact ghost" id="delete-profile-btn" hidden>Delete</button>
-      </div>
-
-      <!-- Source -->
-      <section class="section" aria-labelledby="sec-source">
-        <div class="section-head">
-          <h2 id="sec-source">Source</h2>
-          <span class="section-hint">Single chapter, series folder, or multiple archives</span>
+  <div class="studio-shell">
+    <!-- Top Chrome Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="2.5" width="12" height="19" rx="2.5"/>
+              <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
+            </svg>
+          </div>
+          <h1>Manhwa Recap Studio</h1>
         </div>
-        <div class="field-grid">
-          <div class="field span-2">
-            <span class="field-label">Drop one or more chapter archives (.cbz / .zip)</span>
-            <div class="dropzone" id="archive-dropzone" role="button" tabindex="0" aria-label="Upload one or more CBZ or ZIP archives">
-              <div class="dropzone-main">
-                <div class="dropzone-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 16V4"/>
-                    <path d="M7.5 8.5L12 4l4.5 4.5"/>
-                    <path d="M4 16v2.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V16"/>
-                  </svg>
+        <div class="engine-state" role="status" aria-live="polite">
+          <span class="state-dot" id="topbar-dot" data-state="idle"></span>
+          <span id="topbar-status">Ready</span>
+        </div>
+      </div>
+
+      <div class="topbar-center" aria-label="Series presets">
+        <div class="preset-pill">
+          <label class="visually-hidden" for="profile-select">Saved series profile</label>
+          <select id="profile-select">
+            <option value="">Preset: None</option>
+          </select>
+          <label class="visually-hidden" for="profile-name-input">Preset name</label>
+          <input type="text" id="profile-name-input" placeholder="Save preset as…" autocorrect="off" autocapitalize="none" spellcheck="false">
+          <button type="button" class="compact" id="save-profile-btn">Save</button>
+          <button type="button" class="compact ghost" id="delete-profile-btn" hidden>Delete</button>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="compact topbar-tool" id="open-outputs-btn" title="Open exported videos folder (Videos\Manhwa Recap Studio)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/>
+          </svg>
+          <span>Outputs</span>
+        </button>
+        <button type="button" class="compact topbar-tool" id="clear-cache-btn" title="Clear temporary uploads, contact sheets, and work folders (keeps finished MP4/SRT files)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 6h18"/>
+            <path d="M8 6V4h8v2"/>
+            <path d="M6 6l1 14a2 2 0 002 2h6a2 2 0 002-2l1-14"/>
+          </svg>
+          <span id="clear-cache-label">Clear Cache</span>
+        </button>
+        <button type="button" class="compact topbar-tool" id="open-shortcuts-btn" aria-haspopup="dialog" title="Keyboard shortcuts (?)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="6" width="20" height="12" rx="2"/>
+            <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>
+          </svg>
+          <span>Shortcuts</span>
+        </button>
+        <button type="button" class="compact topbar-tool" id="open-settings-btn" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="15" r="4"/>
+            <path d="M10.85 12.15L19 4"/>
+            <path d="M18 5l2 2"/>
+            <path d="M15 8l2 2"/>
+          </svg>
+          <span>API Keys</span>
+        </button>
+        <span class="topbar-divider" aria-hidden="true"></span>
+        <button type="button" class="compact topbar-tool" id="quit-studio-btn" title="Shut down the local studio server">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2v10"/>
+            <path d="M18.36 6.64a9 9 0 11-12.73 0"/>
+          </svg>
+          <span id="quit-studio-label">Quit</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 3-Pane NLE Workspace -->
+    <div class="studio-panes">
+      <!-- Left Rail: Workflow Stepper + Docked Render Queue -->
+      <aside class="left-rail" aria-label="Workflow steps and render queue">
+        <nav class="step-nav" aria-label="Production steps">
+          <div class="step-nav-label">Workflow</div>
+          <button type="button" class="step-btn" data-step-tab="chapters" data-step-state="pending" aria-current="step">
+            <span class="step-btn-left">
+              <span class="step-num" data-step-num="1" aria-hidden="true">1</span>
+              <span>Chapters</span>
+            </span>
+            <span class="status-pill" id="step-chapters-pill" data-tone="warn">Needed</span>
+          </button>
+
+          <button type="button" class="step-btn" data-step-tab="script" data-step-state="pending">
+            <span class="step-btn-left">
+              <span class="step-num" data-step-num="2" aria-hidden="true">2</span>
+              <span>Script</span>
+            </span>
+            <span class="status-pill" id="step-script-pill" data-tone="warn">Needed</span>
+          </button>
+
+          <button type="button" class="step-btn" data-step-tab="voice" data-step-state="optional">
+            <span class="step-btn-left">
+              <span class="step-num" data-step-num="3" aria-hidden="true">3</span>
+              <span>Voice &amp; Music</span>
+            </span>
+            <span class="status-pill" id="step-voice-pill">Auto</span>
+          </button>
+
+          <button type="button" class="step-btn" data-step-tab="export" data-step-state="optional">
+            <span class="step-btn-left">
+              <span class="step-num" data-step-num="4" aria-hidden="true">4</span>
+              <span>Export</span>
+            </span>
+            <span class="status-pill" id="step-export-pill">1080p</span>
+          </button>
+        </nav>
+
+        <section class="queue-panel" id="queue-panel" aria-labelledby="queue-heading">
+          <div class="queue-head">
+            <div>
+              <h2 id="queue-heading">Render Queue</h2>
+              <span class="queue-summary" id="queue-summary">Idle</span>
+            </div>
+            <button type="button" class="compact ghost" id="clear-finished-btn" hidden>Clear finished</button>
+          </div>
+
+          <div class="progress-strip" id="active-progress-box">
+            <div class="progress-top">
+              <span class="progress-stage" id="prog-stage">Idle</span>
+              <span class="progress-numbers" id="prog-count">—</span>
+            </div>
+            <progress id="render-progress" value="0" max="100" aria-label="Active render progress"></progress>
+            <p class="progress-status" id="prog-message" role="status" aria-live="polite">
+              Add chapters and script to start rendering.
+            </p>
+            <div class="progress-footer">
+              <span id="prog-time">0:00 · ETA —</span>
+              <button type="button" class="compact danger" id="cancel-btn" hidden>Cancel</button>
+            </div>
+          </div>
+
+          <div class="queue-list" id="queue-list">
+            <div class="queue-empty">No jobs queued yet. Chapters render one at a time in order.</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Stage: Permanent 9:16 Live Canvas & Action Dock -->
+      <main class="center-stage" aria-label="Live 9:16 preview stage">
+        <div class="stage-toolbar">
+          <div class="stage-tabs" role="group" aria-label="Stage preview mode">
+            <button type="button" class="stage-tab" id="stage-mode-design" aria-pressed="true">Style Preview</button>
+            <button type="button" class="stage-tab" id="stage-mode-video" aria-pressed="false">Rendered Video</button>
+          </div>
+          <div class="stage-tools-right">
+            <span class="stage-title visually-hidden" id="monitor-title">9:16 Frame Preview</span>
+            <span class="render-meta" id="preset-summary">Recap · 1080p · Outline</span>
+            <label class="safezone-pill">
+              <input type="checkbox" id="stage-safezone-toggle">
+              Safe zones
+            </label>
+            <button type="button" class="compact ghost" id="open-preview-folder-btn" hidden>Open Folder</button>
+          </div>
+        </div>
+
+        <div class="stage-viewport">
+          <div class="stage-frame" id="monitor-frame" data-has-video="false">
+            <div class="stage-design-view" id="stage-design-view">
+              <div class="stage-panel-art" aria-hidden="true">
+                <div class="wire-panel wire-top" data-slot="01 · ESTABLISH"></div>
+                <div class="wire-panel wire-hero" data-slot="02 · HERO FOCUS">
+                  <div class="wire-crosshair"></div>
                 </div>
-                <div class="dropzone-copy">
-                  <div class="dropzone-title" id="archive-dz-title">Drop .cbz / .zip archives here</div>
-                  <div class="dropzone-sub" id="archive-dz-sub">Select multiple files at once to bulk-queue chapters</div>
+                <div class="wire-panel wire-bottom" data-slot="03 · REACTION"></div>
+                <div class="stage-scrim"></div>
+              </div>
+              <span class="stage-mode-badge" id="stage-mode-badge">Recap · 1080×1920</span>
+
+              <div class="stage-caption-zone" id="stage-caption-zone">
+                <div class="stage-caption-box" id="stage-caption-box" data-style="outline" data-karaoke="true">
+                  <span class="cap-word">One</span>
+                  <span class="cap-word cap-word-active">strike</span>
+                  <span class="cap-word">shattered</span>
+                  <span class="cap-word">the</span>
+                  <span class="cap-word">hall.</span>
                 </div>
               </div>
-              <button type="button" class="compact" id="source-archive-btn">Browse</button>
-              <input type="file" id="source-archive-input" class="sr-only-input" accept=".cbz,.zip" multiple>
             </div>
 
-            <div id="bulk-files-wrap" class="bulk-list-wrap" hidden>
-              <div class="field-head-row">
-                <span class="field-label" id="bulk-files-count">0 archives staged</span>
-                <button type="button" class="compact ghost" id="bulk-clear-btn">Clear all</button>
+            <div class="stage-empty-video" id="monitor-empty" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="2.5" width="12" height="19" rx="2"/>
+                <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
+              </svg>
+              <strong style="font-size:13px; color:var(--text-secondary);">No rendered video yet</strong>
+              <span style="font-size:12px;">Click Preview on a completed queue job</span>
+            </div>
+
+            <video id="preview-video" controls playsinline preload="metadata" hidden></video>
+
+            <div class="stage-safe-zones" id="stage-safe-zones" hidden aria-hidden="true">
+              <div class="sz-top"></div>
+              <div class="sz-right"></div>
+              <div class="sz-cap-band"></div>
+              <div class="sz-bottom"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-dock">
+          <div class="readiness-bar" id="readiness-bar" role="status" aria-live="polite">
+            <button type="button" class="readiness-chip" id="ready-chapters" data-tone="warn">Chapters</button>
+            <button type="button" class="readiness-chip" id="ready-script" data-tone="warn">Script</button>
+            <button type="button" class="readiness-chip" id="ready-voice">Voice: Auto</button>
+          </div>
+
+          <div class="dock-actions">
+            <button type="button" class="compact ghost" id="undo-btn" hidden title="Undo last change (Ctrl+Z)">Undo</button>
+            <button type="button" class="ghost" id="clear-composer-btn">Reset</button>
+            <button type="submit" form="render-form" class="primary" id="render-btn" data-incomplete="true">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5.5v13l10.5-6.5z"/>
+              </svg>
+              <span id="render-btn-label">Add to Queue</span>
+            </button>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Inspector: Single Focused Step at a Time -->
+      <aside class="right-inspector" aria-label="Step inspector">
+        <form id="render-form" class="inspector-form" autocomplete="off">
+          <div class="inspector-body">
+            <!-- Step 1: Chapters -->
+            <section class="step-panel" data-step-panel="chapters" aria-labelledby="sec-chapters">
+              <div class="panel-head">
+                <h2 id="sec-chapters">Chapters</h2>
+                <span class="inline-note">Single, folder, or batch</span>
               </div>
-              <div class="segmented" role="radiogroup" aria-label="Multi-archive render mode">
-                <label class="seg-option">
-                  <input type="radio" name="bulk_mode" value="separate" checked>
-                  Bulk queue (separate videos)
-                </label>
-                <label class="seg-option">
-                  <input type="radio" name="bulk_mode" value="combined">
-                  Single combined video
-                </label>
+              <p class="panel-desc">Drop one or more chapter archives (.cbz / .zip), or choose a series folder from disk.</p>
+
+              <div class="dropzone dropzone-hero" id="archive-dropzone">
+                <div class="dropzone-main">
+                  <div class="dropzone-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 16V4"/>
+                      <path d="M7.5 8.5L12 4l4.5 4.5"/>
+                      <path d="M4 16v2.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V16"/>
+                    </svg>
+                  </div>
+                  <div class="dropzone-copy">
+                    <div class="dropzone-title" id="archive-dz-title">Drop .cbz / .zip archives</div>
+                    <div class="dropzone-sub" id="archive-dz-sub">Multi-select to bulk queue or combine into one video</div>
+                  </div>
+                </div>
+                <progress id="archive-upload-progress" class="inline-progress" value="0" max="100" hidden aria-label="Archive upload progress"></progress>
+                <div class="dropzone-foot">
+                  <div class="format-tags" aria-hidden="true">
+                    <span class="format-tag">.CBZ</span>
+                    <span class="format-tag">.ZIP</span>
+                  </div>
+                  <div class="dropzone-actions">
+                    <button type="button" class="btn-step-primary" id="source-archive-btn">Browse Files</button>
+                    <input type="file" id="source-archive-input" class="sr-only-input" accept=".cbz,.zip" multiple>
+                  </div>
+                </div>
               </div>
-              <div class="bulk-list" id="bulk-files-list"></div>
-            </div>
-          </div>
 
-          <div class="field">
-            <label class="field-label" for="source-type">Source provider</label>
-            <select id="source-type" name="source_id">
-              <option value="">Auto-detect</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label class="field-label" for="source-uri">Or paste folder / archive / OPDS path</label>
-            <div class="input-row">
-              <input
-                type="text"
-                id="source-uri"
-                name="source"
-                class="mono"
-                placeholder="C:\Manhwa\SoloLeveling"
-                autocorrect="off"
-                autocapitalize="none"
-                spellcheck="false"
-              >
-              <button type="button" id="inspect-source-btn">Inspect</button>
-            </div>
-          </div>
-
-          <div class="field span-2" id="source-feedback-wrap" hidden>
-            <div id="archive-status" class="inline-note" style="margin-top:0;"></div>
-          </div>
-
-          <div class="field span-2" id="recent-source-wrap" hidden>
-            <div class="chip-row">
-              <button type="button" class="source-chip" id="reuse-source-btn">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8"/>
-                  <path d="M3 3v5h5"/>
-                </svg>
-                <span id="reuse-source-label">Reuse last source</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="field span-2" id="chapter-range-wrap" hidden>
-            <div class="range-panel">
-              <div class="range-row">
-                <span class="field-label" style="margin:0;">Chapters</span>
-                <input type="number" id="chapter-start" min="1" value="1" aria-label="First chapter">
-                <span class="inline-note" style="margin:0;">to</span>
-                <input type="number" id="chapter-end" min="1" value="1" aria-label="Last chapter">
-                <button type="button" class="compact ghost" id="range-ch1-btn">Ch 1 only</button>
-                <button type="button" class="compact ghost" id="range-all-btn">All</button>
+              <div id="bulk-files-wrap" class="sub-block" hidden>
+                <div class="field-head-row">
+                  <span class="sub-title" id="bulk-files-count">0 archives staged</span>
+                  <button type="button" class="compact ghost" id="bulk-clear-btn">Clear all</button>
+                </div>
+                <div class="segmented" role="radiogroup" aria-label="Multi-archive render mode">
+                  <label class="seg-option">
+                    <input type="radio" name="bulk_mode" value="separate" checked>
+                    Bulk queue (separate videos)
+                  </label>
+                  <label class="seg-option">
+                    <input type="radio" name="bulk_mode" value="combined">
+                    Single combined video
+                  </label>
+                </div>
+                <div class="bulk-list" id="bulk-files-list"></div>
               </div>
-              <div class="field-head-row" style="gap:12px;">
-                <div class="segmented" role="radiogroup" aria-label="Multi-chapter queue mode" style="min-width:250px;">
+
+              <div class="sub-block">
+                <label class="field-label" for="source-uri">Or pick a local series folder</label>
+                <div class="input-row">
+                  <input
+                    type="text"
+                    id="source-uri"
+                    name="source"
+                    class="mono"
+                    placeholder="C:\Manhwa\SeriesName"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  >
+                  <button type="button" class="compact" id="pick-source-folder-btn">Browse Folder</button>
+                  <button type="button" class="compact ghost" id="inspect-source-btn">Inspect</button>
+                </div>
+                <div id="source-feedback-wrap" hidden>
+                  <div id="archive-status" class="inline-note"></div>
+                </div>
+                <div id="recent-source-wrap" hidden>
+                  <button type="button" class="source-chip" id="reuse-source-btn">
+                    <span id="reuse-source-label">Reuse last source</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="chapters-onboarding-hint" class="workflow-guide">
+                <div class="guide-title">Quick workflow</div>
+                <div class="guide-steps">
+                  <div class="guide-step">
+                    <span class="guide-index" aria-hidden="true">1</span>
+                    <span><strong>Load chapters:</strong> drop archives or pick a series folder above.</span>
+                  </div>
+                  <div class="guide-step">
+                    <span class="guide-index" aria-hidden="true">2</span>
+                    <span><strong>Generate script:</strong> slice contact sheets and paste JSON from any AI chat.</span>
+                  </div>
+                  <div class="guide-step">
+                    <span class="guide-index" aria-hidden="true">3</span>
+                    <span><strong>Export 9:16 MP4:</strong> auto TTS or your own voiceover, ready for Shorts.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="chapter-range-wrap" class="sub-block" hidden>
+                <div class="range-row">
+                  <span class="field-label">Chapters</span>
+                  <input type="number" id="chapter-start" min="1" value="1" aria-label="First chapter">
+                  <span class="inline-note">to</span>
+                  <input type="number" id="chapter-end" min="1" value="1" aria-label="Last chapter">
+                  <button type="button" class="compact ghost" id="range-ch1-btn">Ch 1</button>
+                  <button type="button" class="compact ghost" id="range-all-btn">All</button>
+                </div>
+                <div class="segmented" role="radiogroup" aria-label="Multi-chapter queue mode">
                   <label class="seg-option">
                     <input type="radio" name="queue_mode" value="single" checked>
                     Single video
@@ -1691,370 +356,368 @@
                     Bulk queue
                   </label>
                 </div>
-                <div class="range-row" id="chapters-per-job-wrap" hidden style="margin:0;">
-                  <label class="field-label" for="chapters-per-job" style="margin:0;">Chapters / video</label>
+                <div class="range-row" id="chapters-per-job-wrap" hidden>
+                  <label class="field-label" for="chapters-per-job">Chapters / video</label>
                   <input type="number" id="chapters-per-job" min="1" value="1">
                   <span class="estimate-meta" id="bulk-job-count-hint"></span>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      </section>
+            </section>
 
-      <!-- Script & Voiceover -->
-      <section class="section" aria-labelledby="sec-audio">
-        <div class="section-head">
-          <h2 id="sec-audio">Script &amp; Voiceover</h2>
-          <span class="status-pill" id="tts-bypass-pill" data-tone="ok" hidden>BYO active · TTS bypassed</span>
-        </div>
-        <div class="field-grid">
-          <div class="field span-2">
-            <span class="field-label">Script source</span>
-            <div class="segmented cols-3" role="radiogroup" aria-label="Script source">
-              <label class="seg-option">
-                <input type="radio" name="script_mode" value="gemini">
-                Gemini API
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="script_mode" value="prompt" checked>
-                Recap Prompt (No Key)
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="script_mode" value="upload">
-                Upload beats.json
-              </label>
-            </div>
-          </div>
-
-          <div class="field span-2" id="script-prompt-wrap" hidden>
-            <div class="prompt-box">
-              <div class="prompt-actions">
-                <button type="button" id="prep-prompt-btn">Generate Prompt &amp; Contact Sheets</button>
-                <div class="range-row" style="margin:0; gap:6px;">
-                  <label class="field-label" for="chapters-per-prompt" style="margin:0;">Ch / prompt</label>
-                  <input type="number" id="chapters-per-prompt" min="1" max="20" value="3" style="width:62px; min-height:30px; padding:4px 8px; font-family:var(--font-mono); font-size:12px;">
-                </div>
-                <span id="prep-prompt-status" class="inline-note" style="margin:0;">Slices selected chapter(s) with no API key required.</span>
+            <!-- Step 2: Script -->
+            <section class="step-panel" data-step-panel="script" aria-labelledby="sec-script" hidden>
+              <div class="panel-head">
+                <h2 id="sec-script">Script</h2>
+                <span class="inline-note">Free · No API key</span>
               </div>
 
-              <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
+              <div class="segmented cols-3" role="radiogroup" aria-label="Script source">
+                <label class="seg-option">
+                  <input type="radio" name="script_mode" value="prompt" checked>
+                  Recap Prompt
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="script_mode" value="upload">
+                  Upload JSON
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="script_mode" value="gemini">
+                  Gemini API
+                </label>
+              </div>
+
+              <div id="script-prompt-wrap" class="sub-block" hidden>
+                <span class="sub-title">1. Generate contact sheets &amp; prompt</span>
                 <div class="prompt-actions">
-                  <select id="prep-chapter-select" aria-label="Prepared prompt batch or chapter" style="max-width:300px;" hidden></select>
+                  <button type="button" class="btn-step-primary" id="prep-prompt-btn">Generate Prompt &amp; Contact Sheets</button>
+                  <div class="range-row" style="gap:6px;">
+                    <label class="field-label" for="chapters-per-prompt">Ch / batch</label>
+                    <input type="number" id="chapters-per-prompt" min="1" max="20" value="3" style="width:58px;">
+                  </div>
+                </div>
+                <span id="prep-prompt-status" class="inline-note">Slices chapters into readable sheets for any AI chat.</span>
+
+                <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
+                  <select id="prep-chapter-select" aria-label="Prepared prompt batch or chapter" hidden></select>
+                  <div class="prompt-actions">
+                    <span class="copy-wrap">
+                      <button type="button" class="compact copy-button" data-copy-target="prep-prompt-text" aria-label="Copy director prompt">
+                        <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="11" height="11" rx="2"/>
+                          <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+                        </svg>
+                        <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                        </svg>
+                        <span>Copy Prompt</span>
+                      </button>
+                      <span class="copy-tip" role="status"></span>
+                    </span>
+                    <button type="button" class="compact" id="open-sheets-btn">Open Contact Sheets</button>
+                  </div>
+                  <span id="prep-chapter-meta" class="estimate-meta"></span>
+                  <details class="disclosure">
+                    <summary>Preview prompt text</summary>
+                    <textarea id="prep-prompt-text" class="code-input" readonly rows="5" style="margin-top:8px;"></textarea>
+                  </details>
+                </div>
+
+                <div class="sub-block">
+                  <label class="sub-title" for="paste-script-json">2. Paste AI JSON response</label>
+                  <textarea
+                    id="paste-script-json"
+                    class="code-input"
+                    rows="5"
+                    placeholder='[{"chapter_id": "...", "beats": [...]}]'
+                  ></textarea>
+                  <div class="prompt-actions">
+                    <button type="button" class="compact btn-step-primary" id="save-pasted-script-btn">Validate &amp; Use Script</button>
+                    <button type="button" class="compact ghost" id="replace-pasted-script-btn" hidden>Replace All</button>
+                    <button type="button" class="compact ghost" id="clear-pasted-script-btn" hidden>Clear Script</button>
+                  </div>
+                  <span id="pasted-script-status" class="inline-note mono">No script validated yet</span>
+                  <div id="script-progress-wrap" class="estimate-strip" hidden>
+                    <span id="script-progress-summary"><strong>0</strong> chapters ready</span>
+                    <span class="estimate-meta" id="script-progress-chapters" style="word-break:break-word;"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="script-upload-wrap" class="sub-block" hidden>
+                <span class="sub-title">Upload existing beat sheet JSON</span>
+                <div class="input-row">
+                  <button type="button" id="script-upload-btn">Choose beats.json</button>
+                  <input type="file" id="script-file-input" class="sr-only-input" accept=".json">
+                  <span id="script-file-label" class="inline-note mono">No file selected</span>
+                </div>
+              </div>
+
+              <div id="script-gemini-note" class="sub-block" hidden>
+                <p class="panel-desc">Gemini API mode writes narration automatically using your saved <strong>GEMINI_API_KEY</strong> (set in API Keys in the top bar).</p>
+              </div>
+
+              <div id="vo-script-wrap" class="sub-block" hidden>
+                <span class="sub-title">3. Copy narration script for external TTS</span>
+                <select id="vo-chunk-select" aria-label="Voiceover script chunk" hidden></select>
+                <div class="prompt-actions">
                   <span class="copy-wrap">
-                    <button type="button" class="compact copy-button" data-copy-target="prep-prompt-text" aria-label="Copy director prompt">
-                      <svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <button type="button" class="compact copy-button" data-copy-target="vo-script-preview" aria-label="Copy voiceover script">
+                      <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="9" y="9" width="11" height="11" rx="2"/>
                         <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
                       </svg>
-                      <svg class="icon-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M5 12.5l4.5 4.5L19 7.5"/>
                       </svg>
-                      <span>Copy Prompt</span>
+                      <span>Copy Voiceover Script</span>
                     </button>
                     <span class="copy-tip" role="status"></span>
                   </span>
-                  <button type="button" class="compact" id="open-sheets-btn">Open Contact Sheets</button>
-                  <span id="prep-chapter-meta" class="estimate-meta"></span>
+                  <button type="button" class="compact ghost" id="download-vo-script-btn">Download script.txt</button>
                 </div>
-                <details class="disclosure" style="margin-top:0; padding-top:6px;">
-                  <summary>Preview director_prompt.txt</summary>
-                  <textarea id="prep-prompt-text" class="code-input" readonly rows="5" style="margin-top:8px;"></textarea>
+                <details class="disclosure">
+                  <summary>Preview voiceover text</summary>
+                  <textarea id="vo-script-preview" class="code-input" readonly rows="4" style="margin-top:8px;"></textarea>
                 </details>
               </div>
+            </section>
 
-              <div class="field" style="margin-top:4px;">
-                <label class="field-label" for="paste-script-json">Paste JSON returned by Gemini / ChatGPT / Claude (single object or batch array)</label>
-                <textarea
-                  id="paste-script-json"
-                  class="code-input"
-                  rows="4"
-                  placeholder='{"series_title": "...", "chapter_id": "...", "beats": [...]}'
-                ></textarea>
+            <!-- Step 3: Voice & Music -->
+            <section class="step-panel" data-step-panel="voice" aria-labelledby="sec-voice" hidden>
+              <div class="panel-head">
+                <h2 id="sec-voice">Voice &amp; Music</h2>
+                <span class="status-pill" id="tts-bypass-pill" data-tone="ok" hidden>Custom audio active</span>
               </div>
-              <div class="prompt-actions">
-                <button type="button" class="compact" id="save-pasted-script-btn">Validate &amp; Use Script</button>
-                <button type="button" class="compact ghost" id="replace-pasted-script-btn" hidden>Replace All</button>
-                <button type="button" class="compact ghost" id="clear-pasted-script-btn" hidden>Clear Script</button>
-                <span id="pasted-script-status" class="inline-note mono" style="margin:0;">No script validated yet</span>
-              </div>
-              <div id="script-progress-wrap" class="estimate-strip" hidden style="gap:6px 12px;">
-                <span id="script-progress-summary"><strong>0</strong> chapters ready</span>
-                <span class="estimate-meta" id="script-progress-chapters" style="word-break:break-word;"></span>
-              </div>
-            </div>
-          </div>
 
-          <div class="field span-2" id="script-upload-wrap" hidden>
-            <div class="input-row">
-              <button type="button" id="script-upload-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14 3v4a1 1 0 001 1h4"/>
-                  <path d="M5 12V5a2 2 0 012-2h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2v-1"/>
-                </svg>
-                Choose beats.json
-              </button>
-              <input type="file" id="script-file-input" class="sr-only-input" accept=".json">
-              <span id="script-file-label" class="inline-note mono" style="margin:0;">No file selected</span>
-            </div>
-          </div>
-
-          <div class="field span-2" id="vo-script-wrap" hidden>
-            <div class="prompt-box">
-              <span class="field-label" style="margin:0;">Voiceover script (paste into external TTS, then drop audio below)</span>
-              <div class="prompt-actions">
-                <select id="vo-chunk-select" aria-label="Voiceover script chunk" style="max-width:300px;" hidden></select>
-                <span class="copy-wrap">
-                  <button type="button" class="compact copy-button" data-copy-target="vo-script-preview" aria-label="Copy voiceover script">
-                    <svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="9" y="9" width="11" height="11" rx="2"/>
-                      <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
-                    </svg>
-                    <svg class="icon-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M5 12.5l4.5 4.5L19 7.5"/>
-                    </svg>
-                    <span>Copy Voiceover Script</span>
-                  </button>
-                  <span class="copy-tip" role="status"></span>
-                </span>
-                <button type="button" class="compact ghost" id="download-vo-script-btn">Download script.txt</button>
+              <div class="segmented" role="radiogroup" aria-label="Voiceover source">
+                <label class="seg-option">
+                  <input type="radio" name="voice_mode" value="byo" checked>
+                  My Own Audio
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="voice_mode" value="tts">
+                  Auto TTS (Built-in)
+                </label>
               </div>
-              <details class="disclosure" style="margin-top:0; padding-top:6px;">
-                <summary>Preview voiceover text</summary>
-                <textarea id="vo-script-preview" class="code-input" readonly rows="4" style="margin-top:8px;"></textarea>
+
+              <div id="voice-separate-warning" class="warn-callout" hidden>
+                You are in <strong>Bulk queue (separate videos)</strong> mode. Attach audio per chapter inside the <strong>Chapters</strong> step. Audio dropped here only applies to single or combined videos.
+              </div>
+
+              <div id="voice-byo-wrap" style="display:flex; flex-direction:column; gap:10px;">
+                <div class="dropzone" id="byo-dropzone">
+                  <div class="dropzone-main">
+                    <div class="dropzone-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3v12"/>
+                        <path d="M7.5 10.5L12 15l4.5-4.5"/>
+                        <path d="M5 19h14"/>
+                      </svg>
+                    </div>
+                    <div class="dropzone-copy">
+                      <div class="dropzone-title" id="byo-title">Drop 1 or more audio files</div>
+                      <div class="dropzone-sub" id="byo-sub">Auto-sorted &amp; joined</div>
+                      <progress id="byo-upload-progress" class="inline-progress" value="0" max="100" hidden aria-label="Audio upload progress"></progress>
+                    </div>
+                  </div>
+                  <div class="dropzone-actions">
+                    <button type="button" class="compact btn-step-primary" id="byo-browse-btn">Choose Audio</button>
+                    <button type="button" class="compact ghost" id="byo-clear-btn" hidden>Remove</button>
+                    <input type="file" id="byo-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a" multiple>
+                  </div>
+                </div>
+
+                <div id="byo-parts-wrap" class="sub-block" hidden>
+                  <div class="field-head-row">
+                    <span class="sub-title" id="byo-parts-count">0 audio parts</span>
+                    <button type="button" class="compact ghost" id="byo-add-part-btn">+ Add Part</button>
+                  </div>
+                  <div class="bulk-list" id="byo-parts-list"></div>
+                </div>
+              </div>
+
+              <div id="voice-tts-wrap" class="field-grid" hidden>
+                <div class="field tts-field" data-tts-field>
+                  <label class="field-label" for="tts-provider">TTS provider</label>
+                  <select id="tts-provider" name="tts_provider">
+                    <option value="edge">Edge TTS (Free)</option>
+                    <option value="elevenlabs">ElevenLabs</option>
+                    <option value="fish">Fish Audio</option>
+                    <option value="kokoro">Kokoro (Local ONNX)</option>
+                  </select>
+                </div>
+                <div class="field tts-field" data-tts-field>
+                  <label class="field-label" for="tts-voice">Voice</label>
+                  <select id="tts-voice" name="tts_voice">
+                    <option value="">Loading voices…</option>
+                  </select>
+                </div>
+
+                <div class="field span-2 tts-field" id="tts-model-wrap" data-tts-field hidden>
+                  <label class="field-label" for="tts-model">ElevenLabs model</label>
+                  <select id="tts-model" name="tts_model">
+                    <option value="eleven_flash_v2_5" selected>Flash v2.5 (0.5 credits/char · 50% cheaper)</option>
+                    <option value="eleven_multilingual_v2">Multilingual v2 (1.0 credit/char · Max expressiveness)</option>
+                  </select>
+                </div>
+
+                <div class="field span-2" id="elevenlabs-estimate-wrap" hidden>
+                  <div class="estimate-strip" role="status" aria-live="polite">
+                    <span id="elevenlabs-estimate-main">Estimated credits: —</span>
+                    <span class="estimate-meta" id="elevenlabs-estimate-sub">Based on typical 1,500–2,000 chars/chapter</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sub-block">
+                <span class="sub-title">Background music (optional)</span>
+                <div class="input-row">
+                  <button type="button" class="compact" id="bgm-btn">Choose BGM track</button>
+                  <input type="file" id="bgm-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a">
+                  <span id="bgm-label" class="inline-note mono" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis;">Auto mood-reactive bed</span>
+                  <button type="button" class="compact ghost" id="bgm-clear-btn" hidden>Clear</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Step 4: Export -->
+            <section class="step-panel" data-step-panel="export" aria-labelledby="sec-export" hidden>
+              <div class="panel-head">
+                <h2 id="sec-export">Export</h2>
+                <span class="inline-note">9:16 vertical MP4</span>
+              </div>
+
+              <div class="field-grid">
+                <div class="field span-2">
+                  <span class="field-label">Render style</span>
+                  <div class="segmented" role="radiogroup" aria-label="Render mode">
+                    <label class="seg-option">
+                      <input type="radio" name="mode" value="recap" checked>
+                      Recap (Fast)
+                    </label>
+                    <label class="seg-option">
+                      <input type="radio" name="mode" value="cinematic">
+                      Cinematic 2.5D
+                    </label>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <span class="field-label">Resolution</span>
+                  <div class="segmented" role="radiogroup" aria-label="Resolution quality">
+                    <label class="seg-option">
+                      <input type="radio" name="quality" value="hq" checked>
+                      1080×1920 Full HD
+                    </label>
+                    <label class="seg-option">
+                      <input type="radio" name="quality" value="fast">
+                      720×1280 Draft
+                    </label>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <span class="field-label">Caption style (live preview on center stage)</span>
+                  <div class="segmented" role="radiogroup" aria-label="Caption style">
+                    <label class="seg-option">
+                      <input type="radio" name="caption_style" value="outline" checked>
+                      Outlined (Clean)
+                    </label>
+                    <label class="seg-option">
+                      <input type="radio" name="caption_style" value="pill">
+                      Dark Pill Box
+                    </label>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <label class="field-label" for="output-path">Output folder (defaults to Videos\Manhwa Recap Studio)</label>
+                  <div class="input-row">
+                    <input type="text" id="output-path" name="output" class="mono" placeholder="Videos\Manhwa Recap Studio" autocorrect="off" autocapitalize="none" spellcheck="false">
+                    <button type="button" class="compact" id="pick-output-folder-btn">Browse</button>
+                  </div>
+                </div>
+              </div>
+
+              <details class="disclosure" id="advanced-details">
+                <summary>Advanced options</summary>
+                <div class="field-grid" style="margin-top:12px;">
+                  <div class="field">
+                    <label class="field-label" for="encoder-select">Video encoder</label>
+                    <select id="encoder-select" name="encoder">
+                      <option value="auto">Auto (Fastest)</option>
+                      <option value="qsv">Intel Hardware (QSV)</option>
+                      <option value="x264">CPU Software (x264)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="source-type">Source provider</label>
+                    <select id="source-type" name="source_id">
+                      <option value="">Auto-detect</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="toggle-row">
+                  <label class="check-label">
+                    <input type="checkbox" id="opt-captions" checked>
+                    Burn captions + export .srt
+                  </label>
+                  <label class="check-label">
+                    <input type="checkbox" id="opt-karaoke" checked>
+                    Active-word karaoke highlight
+                  </label>
+                  <label class="check-label">
+                    <input type="checkbox" id="opt-resume">
+                    Resume interrupted checkpoints
+                  </label>
+                  <label class="check-label">
+                    <input type="checkbox" id="opt-clean-work">
+                    Delete temp work files after export
+                  </label>
+                </div>
+
+                <details class="disclosure" id="pron-details" style="margin-top:12px;">
+                  <summary>Pronunciation dictionary</summary>
+                  <p class="inline-note">Maps displayed names to spoken phonetics without changing captions.</p>
+                  <div class="dict-rows" id="pron-rows"></div>
+                  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="compact" id="add-pron-btn">Add term</button>
+                    <button type="button" class="compact ghost" id="export-script-hint-btn">Where scripts save</button>
+                  </div>
+                  <div id="script-tip-note" class="inline-note" hidden>
+                    Each render writes <span class="mono">script.txt</span> and <span class="mono">beats.json</span> inside the chapter's <span class="mono">director/</span> work folder.
+                  </div>
+                </details>
               </details>
-            </div>
+            </section>
           </div>
 
-          <div class="field span-2">
-            <span class="field-label">Bring-your-own voiceover (1 or more MP3 / WAV / M4A files) — overrides TTS</span>
-            <div class="dropzone" id="byo-dropzone" role="button" tabindex="0" aria-label="Upload one or more voiceover MP3, WAV, or M4A files">
-              <div class="dropzone-main">
-                <div class="dropzone-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 3v12"/>
-                    <path d="M7.5 10.5L12 15l4.5-4.5"/>
-                    <path d="M5 19h14"/>
-                  </svg>
-                </div>
-                <div class="dropzone-copy">
-                  <div class="dropzone-title" id="byo-title">Drop 1 or more narration audio files here</div>
-                  <div class="dropzone-sub" id="byo-sub">Multiple parts are auto-sorted and joined seamlessly</div>
-                </div>
-              </div>
-              <button type="button" class="compact ghost" id="byo-clear-btn" hidden>Remove</button>
-              <input type="file" id="byo-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a" multiple>
-            </div>
-            <div id="byo-parts-wrap" class="bulk-list-wrap" hidden>
-              <div class="field-head-row">
-                <span class="field-label" id="byo-parts-count" style="margin:0;">0 audio parts</span>
-                <button type="button" class="compact ghost" id="byo-add-part-btn">+ Add Part</button>
-              </div>
-              <div class="bulk-list" id="byo-parts-list"></div>
-            </div>
+          <div class="inspector-footer">
+            <button type="button" class="compact ghost" id="step-prev-btn" disabled>← Back</button>
+            <span class="step-counter" id="step-counter">Step 1 of 4</span>
+            <button type="button" class="compact" id="step-next-btn">Next: Script →</button>
           </div>
+        </form>
+      </aside>
+    </div>
+  </div>
 
-          <div class="field tts-field" data-tts-field>
-            <label class="field-label" for="tts-provider">TTS provider</label>
-            <select id="tts-provider" name="tts_provider">
-              <option value="edge">Edge TTS (Free)</option>
-              <option value="elevenlabs">ElevenLabs</option>
-              <option value="fish">Fish Audio</option>
-              <option value="kokoro">Kokoro (Local ONNX)</option>
-            </select>
-          </div>
-          <div class="field tts-field" data-tts-field>
-            <label class="field-label" for="tts-voice">Voice</label>
-            <select id="tts-voice" name="tts_voice">
-              <option value="">Loading voices…</option>
-            </select>
-          </div>
-
-          <div class="field span-2 tts-field" id="tts-model-wrap" data-tts-field hidden>
-            <label class="field-label" for="tts-model">ElevenLabs model</label>
-            <select id="tts-model" name="tts_model">
-              <option value="eleven_flash_v2_5" selected>Flash v2.5 (0.5 credits/char · 50% cheaper)</option>
-              <option value="eleven_multilingual_v2">Multilingual v2 (1.0 credit/char · Max expressiveness)</option>
-            </select>
-          </div>
-
-          <div class="field span-2" id="elevenlabs-estimate-wrap" hidden>
-            <div class="estimate-strip" role="status" aria-live="polite">
-              <span id="elevenlabs-estimate-main">Estimated credits: —</span>
-              <span class="estimate-meta" id="elevenlabs-estimate-sub">Based on typical 1,500–2,000 chars/chapter</span>
-            </div>
-          </div>
-
-          <div class="field span-2">
-            <label class="field-label" for="bgm-btn">Background music (optional, kept across queued chapters)</label>
-            <div class="input-row">
-              <button type="button" id="bgm-btn">Choose BGM track</button>
-              <input type="file" id="bgm-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a">
-              <span id="bgm-label" class="inline-note mono" style="margin:0;">Auto ambient bed</span>
-              <button type="button" class="compact ghost" id="bgm-clear-btn" hidden>Clear</button>
-            </div>
-          </div>
-        </div>
-
-        <details class="disclosure" id="pron-details">
-          <summary>Pronunciation dictionary</summary>
-          <p class="inline-note">Maps displayed manhwa names to spoken phonetics for TTS without altering captions.</p>
-          <div class="dict-rows" id="pron-rows"></div>
-          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="compact" id="add-pron-btn">Add term</button>
-            <button type="button" class="compact ghost" id="export-script-hint-btn">Export script.txt tip</button>
-          </div>
-          <div id="script-tip-note" class="inline-note" hidden>
-            Every render automatically writes <span class="mono">script.txt</span> and <span class="mono">beats.json</span> inside the chapter's <span class="mono">director/</span> work folder.
-          </div>
-        </details>
-      </section>
-
-      <!-- Render & Output -->
-      <section class="section" aria-labelledby="sec-render">
-        <div class="section-head">
-          <h2 id="sec-render">Render &amp; Output</h2>
-          <span class="section-hint">9:16 vertical MP4 · kept across chapters</span>
-        </div>
-        <div class="field-grid">
-          <div class="field">
-            <span class="field-label">Mode</span>
-            <div class="segmented" role="radiogroup" aria-label="Render mode">
-              <label class="seg-option">
-                <input type="radio" name="mode" value="recap" checked>
-                Recap — Fast
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="mode" value="cinematic">
-                Cinematic 2.5D
-              </label>
-            </div>
-          </div>
-          <div class="field">
-            <span class="field-label">Quality</span>
-            <div class="segmented" role="radiogroup" aria-label="Resolution quality">
-              <label class="seg-option">
-                <input type="radio" name="quality" value="hq" checked>
-                1080×1920
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="quality" value="fast">
-                720×1280 Fast
-              </option>
-            </div>
-          </div>
-          <div class="field span-2">
-            <span class="field-label">Caption style</span>
-            <div class="segmented" role="radiogroup" aria-label="Caption style">
-              <label class="seg-option">
-                <input type="radio" name="caption_style" value="outline" checked>
-                Outlined (Clean)
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="caption_style" value="pill">
-                Dark Pill Box
-              </label>
-            </div>
-          </div>
-          <div class="field">
-            <label class="field-label" for="encoder-select">Encoder</label>
-            <select id="encoder-select" name="encoder">
-              <option value="auto">Auto (QSV / x264)</option>
-              <option value="qsv">Intel QSV Hardware</option>
-              <option value="x264">CPU x264</option>
-            </select>
-          </div>
-          <div class="field">
-            <label class="field-label" for="output-path">Output path / folder (optional)</label>
-            <input type="text" id="output-path" name="output" class="mono" placeholder="Auto next to source" autocorrect="off" autocapitalize="none" spellcheck="false">
-          </div>
-        </div>
-        <div class="toggle-row">
-          <label class="check-label">
-            <input type="checkbox" id="opt-captions" checked>
-            Burn captions + .srt
-          </label>
-          <label class="check-label">
-            <input type="checkbox" id="opt-karaoke" checked>
-            Active-word highlight
-          </label>
-          <label class="check-label">
-            <input type="checkbox" id="opt-resume">
-            Resume checkpoints
-          </label>
-        </div>
-      </section>
-
-      <div class="render-bar">
-        <span class="render-meta" id="preset-summary">Recap · 1080×1920 · Auto</span>
-        <div class="render-bar-actions">
-          <button type="button" class="ghost" id="clear-composer-btn">Clear</button>
-          <button type="submit" class="primary" id="render-btn">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M8 5.5v13l10.5-6.5z"/>
-            </svg>
-            <span id="render-btn-label">Add to Queue</span>
-          </button>
-        </div>
-      </div>
-    </form>
-
-    <!-- Right rail: Compact adaptive preview + live sequential render queue -->
-    <aside class="monitor-col" aria-label="Render queue and preview">
-      <div class="monitor-card">
-        <div class="monitor-card-head">
-          <span class="monitor-card-title" id="monitor-title">Preview monitor</span>
-          <button type="button" class="compact ghost" id="open-preview-folder-btn" hidden>Open Folder</button>
-        </div>
-        <div class="monitor-frame" id="monitor-frame" data-has-video="false">
-          <div class="monitor-empty" id="monitor-empty">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="6" y="2.5" width="12" height="19" rx="2"/>
-              <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
-            </svg>
-            <strong>9:16 preview appears here</strong>
-            <span>Click Preview on any completed queue job</span>
-          </div>
-          <video id="preview-video" controls playsinline preload="metadata" hidden></video>
-        </div>
-      </div>
-
-      <section class="queue-panel" id="queue-panel" aria-labelledby="queue-heading">
-        <div class="queue-head">
-          <div class="queue-head-title">
-            <h2 id="queue-heading">Render Queue</h2>
-            <span class="queue-summary" id="queue-summary">Idle</span>
-          </div>
-          <button type="button" class="compact ghost" id="clear-finished-btn" hidden>Clear finished</button>
-        </div>
-
-        <div class="progress-box" id="active-progress-box">
-          <div class="progress-top">
-            <span class="progress-stage" id="prog-stage">Idle</span>
-            <span class="progress-numbers" id="prog-count">—</span>
-          </div>
-          <progress id="render-progress" value="0" max="100" aria-label="Active render progress"></progress>
-          <p class="progress-status" id="prog-message" role="status" aria-live="polite">
-            Add a chapter or bulk-queue multiple chapters to begin.
-          </p>
-          <div class="progress-footer">
-            <span id="prog-time">Elapsed 0:00 · ETA —</span>
-            <button type="button" class="compact danger" id="cancel-btn" hidden>Cancel</button>
-          </div>
-        </div>
-
-        <div class="queue-list" id="queue-list">
-          <div class="queue-empty">No jobs queued yet. Chapters render one at a time in order.</div>
-        </div>
-      </section>
-    </aside>
-  </main>
+  <div id="global-drop-overlay" class="global-drop-overlay" hidden aria-hidden="true">
+    <div class="global-drop-card">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 16V4"/>
+        <path d="M7.5 8.5L12 4l4.5 4.5"/>
+        <path d="M4 16v2.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V16"/>
+      </svg>
+      <strong id="global-drop-title">Drop files to load into Studio</strong>
+      <span id="global-drop-sub">.cbz / .zip for Chapters · .mp3 / .wav / .m4a for Voice · .json for Script</span>
+    </div>
+  </div>
 
   <div class="toast-region" id="toast-region" role="region" aria-label="Notifications"></div>
-  <p class="visually-hidden">Screen reader status announcements</p>
   <div class="visually-hidden" id="live-announcer" aria-live="polite"></div>
 
-  <!-- Native <dialog> Settings drawer -->
+  <!-- Native <dialog> API Keys Drawer -->
   <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
     <div class="drawer-head">
       <h2 id="settings-title">API Keys</h2>
@@ -2062,7 +725,7 @@
     </div>
     <form id="settings-form" class="drawer-body" autocomplete="off">
       <p class="drawer-note">
-        Keys are saved locally to your <span class="mono">.env</span> file. This panel only displays masked suffixes and never returns plaintext secrets.
+        Keys are saved locally to your <span class="mono">.env</span> file. Only masked suffixes are displayed.
       </p>
 
       <div class="key-field">
@@ -2106,2259 +769,62 @@
     </div>
   </dialog>
 
-  <script>
-    (() => {
-      "use strict";
-
-      const state = {
-        jobs: [],
-        activeJobId: null,
-        subscribedJobId: null,
-        eventSource: null,
-        previewJobId: null,
-        previewOutputPath: null,
-        uploadedScriptPath: null,
-        scriptChapterIds: [],
-        uploadedAudioPath: null,
-        byoAudioParts: [], // [{ filename, path, size }]
-        uploadedBgmPath: null,
-        inspectedChapterCount: 0,
-        lastSource: null,
-        lastSourceId: "",
-        bulkArchives: [], // [{ filename, path, size, audio_path?, audio_name? }]
-        profiles: [],
-        selectedProfileName: "",
-        prepOutDir: null,
-        combinedPromptText: "",
-        preppedChapters: [],
-        preppedBatches: [],
-        scriptEstimate: null,
-        readableScript: "",
-        voChunks: [],
-        isSubmitting: false,
-      };
-
-      const el = (id) => document.getElementById(id);
-
-      const settingsDialog = el("settings-dialog");
-      const progressBar = el("render-progress");
-      const topbarDot = el("topbar-dot");
-      const topbarStatus = el("topbar-status");
-      const progStage = el("prog-stage");
-      const progCount = el("prog-count");
-      const progMessage = el("prog-message");
-      const progTime = el("prog-time");
-      const cancelBtn = el("cancel-btn");
-      const renderBtn = el("render-btn");
-      const renderBtnLabel = el("render-btn-label");
-      const monitorFrame = el("monitor-frame");
-      const monitorTitle = el("monitor-title");
-      const monitorEmpty = el("monitor-empty");
-      const previewVideo = el("preview-video");
-      const openPreviewFolderBtn = el("open-preview-folder-btn");
-      const queueList = el("queue-list");
-      const queueSummary = el("queue-summary");
-      const clearFinishedBtn = el("clear-finished-btn");
-      const toastRegion = el("toast-region");
-      const liveAnnouncer = el("live-announcer");
-
-      const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-      function formatDuration(sec) {
-        if (sec == null || !Number.isFinite(sec) || sec < 0) return "—";
-        const s = Math.floor(sec);
-        const m = Math.floor(s / 60);
-        const rem = s % 60;
-        if (m >= 60) {
-          const h = Math.floor(m / 60);
-          return `${h}:${String(m % 60).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-        }
-        return `${m}:${String(rem).padStart(2, "0")}`;
-      }
-
-      function formatBytes(bytes) {
-        if (!Number.isFinite(bytes) || bytes < 0) return "";
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-      }
-
-      function shortName(pathStr) {
-        if (!pathStr) return "";
-        const parts = pathStr.replace(/\\/g, "/").split("/").filter(Boolean);
-        return parts[parts.length - 1] || pathStr;
-      }
-
-      function announce(message) {
-        if (!message) return;
-        if (typeof document.ariaNotify === "function") {
-          document.ariaNotify(message);
-        } else {
-          liveAnnouncer.textContent = "";
-          requestAnimationFrame(() => {
-            liveAnnouncer.textContent = message;
-          });
-        }
-      }
-
-      function showToast(message, tone = "ok") {
-        if (settingsDialog.open) return;
-        const item = document.createElement("div");
-        item.className = "toast-item";
-        item.dataset.tone = tone;
-        item.setAttribute("role", "status");
-        if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-          item.setAttribute("popover", "manual");
-        }
-
-        const copy = document.createElement("div");
-        copy.className = "toast-copy";
-        copy.textContent = message;
-
-        const closeBtn = document.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.className = "toast-close";
-        closeBtn.setAttribute("aria-label", "Dismiss notification");
-        closeBtn.textContent = "×";
-
-        let dismissTimer = null;
-        let closed = false;
-
-        const removeToast = () => {
-          if (closed) return;
-          closed = true;
-          clearTimeout(dismissTimer);
-          item.dataset.closing = "true";
-          setTimeout(() => {
-            if (item.matches?.(":popover-open")) {
-              try { item.hidePopover(); } catch { /* ignore */ }
-            }
-            item.remove();
-          }, 210);
-        };
-
-        const scheduleDismiss = () => {
-          clearTimeout(dismissTimer);
-          dismissTimer = setTimeout(removeToast, tone === "error" ? 6500 : 4200);
-        };
-
-        closeBtn.addEventListener("click", removeToast);
-        item.addEventListener("pointerenter", () => clearTimeout(dismissTimer));
-        item.addEventListener("pointerleave", scheduleDismiss);
-        item.addEventListener("focusin", () => clearTimeout(dismissTimer));
-        item.addEventListener("focusout", scheduleDismiss);
-
-        item.append(copy, closeBtn);
-        toastRegion.appendChild(item);
-        if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-          try { item.showPopover(); } catch { /* ignore */ }
-        }
-        announce(message);
-        scheduleDismiss();
-      }
-
-      // Copy button (Modern Web Guidance pattern: icon swap + sibling role="status", never disabled)
-      const copyTimers = new WeakMap();
-      let lastCopyAnnouncement = "";
-
-      function legacyCopyText(text) {
-        const previousFocus = document.activeElement;
-        const field = Object.assign(document.createElement("textarea"), { value: text });
-        field.setAttribute("readonly", "");
-        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-        document.body.append(field);
-        field.select();
-        try {
-          return document.execCommand("copy");
-        } finally {
-          field.remove();
-          previousFocus?.focus?.({ preventScroll: true });
-        }
-      }
-
-      function reportCopy(button, ok) {
-        const tip = button.nextElementSibling;
-        clearTimeout(copyTimers.get(button));
-        button.removeAttribute("data-copied");
-        button.removeAttribute("data-failed");
-        let msg = ok ? "Copied" : "Copy failed";
-        if (msg === lastCopyAnnouncement) msg += "\u00A0";
-        lastCopyAnnouncement = msg;
-        if (tip) tip.textContent = "";
-        void button.offsetWidth;
-        button.setAttribute(ok ? "data-copied" : "data-failed", "");
-        requestAnimationFrame(() => {
-          if (tip) tip.textContent = msg;
-        });
-        copyTimers.set(button, setTimeout(() => {
-          button.removeAttribute("data-copied");
-          button.removeAttribute("data-failed");
-          if (tip) tip.textContent = "";
-        }, 2000));
-      }
-
-      for (const btn of document.querySelectorAll(".copy-button")) {
-        btn.addEventListener("click", async () => {
-          const target = el(btn.dataset.copyTarget);
-          if (!target) return;
-          const text = target.matches("input, textarea") ? target.value : (target.innerText || "").trim();
-          if (!text) return;
-          try {
-            if (navigator.clipboard?.writeText) {
-              await navigator.clipboard.writeText(text);
-            } else if (!legacyCopyText(text)) {
-              throw new Error("Copy failed");
-            }
-            reportCopy(btn, true);
-          } catch {
-            try {
-              if (!legacyCopyText(text)) throw new Error("Copy failed");
-              reportCopy(btn, true);
-            } catch {
-              reportCopy(btn, false);
-            }
-          }
-        });
-      }
-
-      function setTopbarState(kind, label) {
-        topbarDot.dataset.state = kind;
-        topbarStatus.textContent = label;
-      }
-
-      function getSelectedChapterRange() {
-        if (state.bulkArchives.length >= 2) {
-          return {
-            chapter_start: null,
-            chapter_end: null,
-            count: state.bulkArchives.length,
-          };
-        }
-        const wrap = el("chapter-range-wrap");
-        if (wrap.hidden) {
-          return {
-            chapter_start: null,
-            chapter_end: null,
-            count: Math.max(1, state.inspectedChapterCount || 1),
-          };
-        }
-        const start = Math.max(1, parseInt(el("chapter-start").value, 10) || 1);
-        const endRaw = parseInt(el("chapter-end").value, 10) || start;
-        const end = Math.max(start, endRaw);
-        return { chapter_start: start, chapter_end: end, count: end - start + 1 };
-      }
-
-      function getPlannedQueueCount() {
-        if (state.bulkArchives.length >= 2) {
-          const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
-          return bMode === "combined" ? 1 : state.bulkArchives.length;
-        }
-        const rangeWrap = el("chapter-range-wrap");
-        const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
-        if (!rangeWrap.hidden && qMode === "bulk") {
-          const range = getSelectedChapterRange();
-          const perJob = Math.max(1, parseInt(el("chapters-per-job").value, 10) || 1);
-          return Math.ceil(range.count / perJob);
-        }
-        return 1;
-      }
-
-      function updatePresetSummary() {
-        const mode = document.querySelector('input[name="mode"]:checked')?.value === "cinematic"
-          ? "Cinematic 2.5D"
-          : "Recap";
-        const res = document.querySelector('input[name="quality"]:checked')?.value === "fast"
-          ? "720×1280"
-          : "1080×1920";
-        const encMap = { auto: "Auto", qsv: "QSV", x264: "x264" };
-        const enc = encMap[el("encoder-select").value] || "Auto";
-        const capStyle = document.querySelector('input[name="caption_style"]:checked')?.value === "pill"
-          ? "Pill"
-          : "Outline";
-        el("preset-summary").textContent = `${mode} · ${res} · ${enc} · ${capStyle}`;
-
-        const planned = getPlannedQueueCount();
-        const hint = el("bulk-job-count-hint");
-        if (hint) {
-          hint.textContent = planned > 1 ? `→ ${planned} queued jobs` : "→ 1 job";
-        }
-        if (!state.isSubmitting) {
-          if (state.bulkArchives.length >= 2) {
-            const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
-            renderBtnLabel.textContent = bMode === "combined"
-              ? `Queue Combined (${state.bulkArchives.length} ch)`
-              : `Queue ${state.bulkArchives.length} Chapters`;
-          } else if (planned > 1) {
-            renderBtnLabel.textContent = `Queue ${planned} Jobs`;
-          } else {
-            renderBtnLabel.textContent = "Add to Queue";
-          }
-        }
-      }
-
-      function syncQueueModeUI() {
-        const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
-        el("chapters-per-job-wrap").hidden = qMode !== "bulk";
-        updatePresetSummary();
-      }
-
-      function syncByoState() {
-        const hasByo = Boolean(state.uploadedAudioPath);
-        el("tts-bypass-pill").hidden = !hasByo;
-        for (const node of document.querySelectorAll("[data-tts-field]")) {
-          node.dataset.bypassed = hasByo ? "true" : "false";
-        }
-        updateElevenLabsEstimate();
-      }
-
-      function syncRecentSourceChip() {
-        const wrap = el("recent-source-wrap");
-        const hasInput = Boolean(el("source-uri").value.trim()) || state.bulkArchives.length > 0;
-        if (state.lastSource && !hasInput) {
-          el("reuse-source-label").textContent = `Reuse last source: ${shortName(state.lastSource)}`;
-          wrap.hidden = false;
-        } else {
-          wrap.hidden = true;
-        }
-      }
-
-      function setSourceFeedback(text, tone = "") {
-        const wrap = el("source-feedback-wrap");
-        const note = el("archive-status");
-        if (!text) {
-          wrap.hidden = true;
-          note.textContent = "";
-          note.dataset.tone = "";
-          return;
-        }
-        wrap.hidden = false;
-        note.dataset.tone = tone;
-        note.textContent = text;
-      }
-
-      function renderBulkArchivesList() {
-        const wrap = el("bulk-files-wrap");
-        const list = el("bulk-files-list");
-        const count = el("bulk-files-count");
-
-        if (state.bulkArchives.length < 2) {
-          wrap.hidden = true;
-          list.innerHTML = "";
-          updatePresetSummary();
-          syncRecentSourceChip();
-          return;
-        }
-
-        wrap.hidden = false;
-        const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
-        count.textContent = bMode === "combined"
-          ? `${state.bulkArchives.length} archives staged (combined into 1 video)`
-          : `${state.bulkArchives.length} archives staged (queued in order)`;
-        list.innerHTML = "";
-        state.bulkArchives.forEach((item, idx) => {
-          const row = document.createElement("div");
-          row.className = "bulk-item";
-
-          const name = document.createElement("span");
-          name.className = "bulk-item-name";
-          name.textContent = `${idx + 1}. ${item.filename}`;
-          name.title = item.path;
-
-          const right = document.createElement("div");
-          right.style.display = "flex";
-          right.style.alignItems = "center";
-          right.style.gap = "8px";
-          right.style.flexShrink = "0";
-
-          if (bMode === "separate") {
-            if (item.audio_path) {
-              const aPill = document.createElement("span");
-              aPill.className = "bulk-item-audio";
-              aPill.textContent = item.audio_name || shortName(item.audio_path);
-              aPill.title = item.audio_path;
-              const clearA = document.createElement("button");
-              clearA.type = "button";
-              clearA.className = "compact ghost icon-btn";
-              clearA.setAttribute("aria-label", `Remove audio for ${item.filename}`);
-              clearA.textContent = "×";
-              clearA.addEventListener("click", () => {
-                delete item.audio_path;
-                delete item.audio_name;
-                renderBulkArchivesList();
-              });
-              right.append(aPill, clearA);
-            } else {
-              const fileInp = document.createElement("input");
-              fileInp.type = "file";
-              fileInp.className = "sr-only-input";
-              fileInp.accept = ".mp3,.wav,.ogg,.flac,.m4a";
-              fileInp.addEventListener("change", async (ev) => {
-                const f = ev.target.files?.[0];
-                if (!f) return;
-                try {
-                  const out = await uploadFile(f, "audio");
-                  item.audio_path = out.path;
-                  item.audio_name = out.filename;
-                  renderBulkArchivesList();
-                } catch (err) {
-                  showToast(err.message || "Audio upload failed.", "error");
-                }
-                ev.target.value = "";
-              });
-              const addABtn = document.createElement("button");
-              addABtn.type = "button";
-              addABtn.className = "compact ghost";
-              addABtn.textContent = "+ Audio";
-              addABtn.addEventListener("click", () => fileInp.click());
-              right.append(addABtn, fileInp);
-            }
-          }
-
-          const size = document.createElement("span");
-          size.className = "bulk-item-meta";
-          size.textContent = formatBytes(item.size);
-
-          const rm = document.createElement("button");
-          rm.type = "button";
-          rm.className = "compact ghost icon-btn";
-          rm.setAttribute("aria-label", `Remove ${item.filename}`);
-          rm.textContent = "×";
-          rm.addEventListener("click", () => {
-            state.bulkArchives.splice(idx, 1);
-            if (state.bulkArchives.length === 1) {
-              const single = state.bulkArchives[0];
-              state.bulkArchives = [];
-              el("source-uri").value = single.path;
-              el("source-type").value = "archive";
-              el("archive-dz-title").textContent = single.filename;
-              el("archive-dz-sub").textContent = "Loaded — click Inspect or Add to Queue";
-              setSourceFeedback(`Loaded archive: ${single.filename}`, "ok");
-              inspectCurrentSource();
-            } else if (state.bulkArchives.length === 0) {
-              el("archive-dz-title").textContent = "Drop .cbz / .zip archives here";
-              el("archive-dz-sub").textContent = "Select multiple files at once to bulk-queue chapters";
-            }
-            renderBulkArchivesList();
-          });
-
-          right.append(size, rm);
-          row.append(name, right);
-          list.appendChild(row);
-        });
-        updatePresetSummary();
-        syncRecentSourceChip();
-      }
-
-      // Clear chapter-specific composer fields while keeping series/studio defaults
-      function clearChapterComposer({ focusSource = false } = {}) {
-        el("source-uri").value = "";
-        el("source-type").value = "";
-        state.inspectedChapterCount = 0;
-        el("chapter-range-wrap").hidden = true;
-        el("chapter-start").value = "1";
-        el("chapter-end").value = "1";
-        const singleRadio = document.querySelector('input[name="queue_mode"][value="single"]');
-        if (singleRadio) singleRadio.checked = true;
-        el("chapters-per-job").value = "1";
-        el("chapters-per-job-wrap").hidden = true;
-
-        state.bulkArchives = [];
-        renderBulkArchivesList();
-        el("archive-dz-title").textContent = "Drop .cbz / .zip archives here";
-        el("archive-dz-sub").textContent = "Select multiple files at once to bulk-queue chapters";
-        setSourceFeedback("");
-
-        el("output-path").value = "";
-
-        state.prepOutDir = null;
-        state.combinedPromptText = "";
-        state.preppedChapters = [];
-        state.preppedBatches = [];
-        el("prep-result-wrap").hidden = true;
-        el("prep-prompt-text").value = "";
-        el("prep-chapter-select").innerHTML = "";
-        el("prep-chapter-select").hidden = true;
-        el("prep-chapter-meta").textContent = "";
-        el("open-sheets-btn").textContent = "Open Contact Sheets";
-        el("prep-prompt-status").dataset.tone = "";
-        el("prep-prompt-status").textContent = "Slices selected chapter(s) with no API key required.";
-
-        resetScriptState();
-
-        state.byoAudioParts = [];
-        state.uploadedAudioPath = null;
-        renderByoPartsUI();
-        el("byo-title").textContent = "Drop 1 or more narration audio files here";
-        el("byo-sub").textContent = "Multiple parts are auto-sorted and joined seamlessly";
-        el("byo-clear-btn").hidden = true;
-
-        syncByoState();
-        updatePresetSummary();
-        syncRecentSourceChip();
-        if (focusSource) el("source-uri").focus();
-      }
-
-      // Top-layer dialog close fallback
-      let supportsDisplayTransition;
-      function canTransitionDisplay() {
-        if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
-        if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
-          return false;
-        }
-        const probe = document.createElement("div");
-        probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
-        document.body.appendChild(probe);
-        getComputedStyle(probe).display;
-        probe.style.display = "none";
-        supportsDisplayTransition = getComputedStyle(probe).display === "block";
-        probe.remove();
-        return supportsDisplayTransition;
-      }
-
-      async function closeSettingsDialog() {
-        if (!settingsDialog.open) return;
-        const supportsNativeExit = window.CSS?.supports?.("overlay", "auto") && canTransitionDisplay();
-        if (!supportsNativeExit) {
-          settingsDialog.setAttribute("data-closing", "");
-          const anims = settingsDialog.getAnimations({ subtree: true });
-          if (anims.length > 0) {
-            await Promise.race([
-              Promise.allSettled(anims.map((a) => a.finished)),
-              new Promise((r) => setTimeout(r, 400)),
-            ]);
-          }
-          if (!settingsDialog.hasAttribute("data-closing")) return;
-          settingsDialog.removeAttribute("data-closing");
-        }
-        settingsDialog.close();
-      }
-
-      if (!("closedBy" in HTMLDialogElement.prototype)) {
-        const isOutside = (e, dlg) => {
-          const r = dlg.getBoundingClientRect();
-          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-        };
-        let pressedOutside = false;
-        settingsDialog.addEventListener("pointerdown", (e) => {
-          pressedOutside = isOutside(e, settingsDialog);
-        });
-        settingsDialog.addEventListener("pointerup", (e) => {
-          if (pressedOutside && isOutside(e, settingsDialog)) closeSettingsDialog();
-        });
-      }
-
-      settingsDialog.addEventListener("cancel", (e) => {
-        e.preventDefault();
-        closeSettingsDialog();
-      });
-
-      el("open-settings-btn").addEventListener("click", async () => {
-        el("settings-feedback").hidden = true;
-        settingsDialog.showModal();
-        await loadSettings();
-      });
-      el("close-settings-btn").addEventListener("click", closeSettingsDialog);
-      el("cancel-settings-btn").addEventListener("click", closeSettingsDialog);
-
-      async function loadSources() {
-        try {
-          const res = await fetch("/api/sources");
-          if (!res.ok) return;
-          const data = await res.json();
-          const select = el("source-type");
-          for (const src of data.sources || []) {
-            const opt = document.createElement("option");
-            opt.value = src.id;
-            opt.textContent = src.label;
-            select.appendChild(opt);
-          }
-        } catch {
-          // Auto-detect remains available
-        }
-      }
-
-      async function loadVoices(provider) {
-        const select = el("tts-voice");
-        select.innerHTML = "";
-        const loading = document.createElement("option");
-        loading.value = "";
-        loading.textContent = "Loading voices…";
-        select.appendChild(loading);
-        try {
-          const res = await fetch(`/api/voices/${encodeURIComponent(provider)}`);
-          if (!res.ok) throw new Error("Failed");
-          const data = await res.json();
-          select.innerHTML = "";
-          const def = document.createElement("option");
-          def.value = "";
-          def.textContent = "Provider default";
-          select.appendChild(def);
-          for (const v of data.voices || []) {
-            const opt = document.createElement("option");
-            opt.value = v;
-            opt.textContent = v;
-            select.appendChild(opt);
-          }
-        } catch {
-          select.innerHTML = "";
-          const opt = document.createElement("option");
-          opt.value = "";
-          opt.textContent = "Provider default";
-          select.appendChild(opt);
-        }
-      }
-
-      function renderSettingsBadges(settings) {
-        for (const key of ["GEMINI_API_KEY", "ELEVENLABS_API_KEY", "FISH_API_KEY"]) {
-          const badge = el(`badge-${key}`);
-          if (!badge) continue;
-          const info = settings[key] || { configured: false, masked: "" };
-          badge.dataset.configured = info.configured ? "true" : "false";
-          badge.textContent = info.configured ? `Saved · ${info.masked}` : "Not set";
-        }
-      }
-
-      async function loadSettings() {
-        try {
-          const res = await fetch("/api/settings");
-          if (!res.ok) return;
-          renderSettingsBadges(await res.json());
-        } catch {
-          // Ignore transient read error
-        }
-      }
-
-      el("settings-form").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const updates = {};
-        for (const input of document.querySelectorAll("[data-env-key]")) {
-          const val = input.value.trim();
-          if (val) updates[input.dataset.envKey] = val;
-        }
-        const fb = el("settings-feedback");
-        if (Object.keys(updates).length === 0) {
-          fb.textContent = "Enter a new key value to update, or press Clear to remove one.";
-          fb.dataset.tone = "";
-          fb.hidden = false;
-          return;
-        }
-        try {
-          const res = await fetch("/api/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(updates),
-          });
-          if (!res.ok) throw new Error("Failed to save keys.");
-          renderSettingsBadges(await res.json());
-          for (const input of document.querySelectorAll("[data-env-key]")) input.value = "";
-          fb.textContent = "Saved securely to local .env.";
-          fb.dataset.tone = "ok";
-          fb.hidden = false;
-        } catch (err) {
-          fb.textContent = err.message || "Could not save keys.";
-          fb.dataset.tone = "error";
-          fb.hidden = false;
-        }
-      });
-
-      for (const btn of document.querySelectorAll("[data-clear-key]")) {
-        btn.addEventListener("click", async () => {
-          const key = btn.dataset.clearKey;
-          const fb = el("settings-feedback");
-          try {
-            const res = await fetch("/api/settings", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ [key]: "" }),
-            });
-            if (!res.ok) throw new Error("Failed to clear key.");
-            renderSettingsBadges(await res.json());
-            fb.textContent = `${key} cleared.`;
-            fb.dataset.tone = "ok";
-            fb.hidden = false;
-          } catch (err) {
-            fb.textContent = err.message || "Could not clear key.";
-            fb.dataset.tone = "error";
-            fb.hidden = false;
-          }
-        });
-      }
-
-      async function uploadFile(file, kind) {
-        const formData = new FormData();
-        formData.append("kind", kind);
-        formData.append("file", file, file.name);
-        const res = await fetch(`/api/upload?kind=${encodeURIComponent(kind)}`, {
-          method: "POST",
-          body: formData,
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(body.detail || `Upload failed (${res.status})`);
-        }
-        return body;
-      }
-
-      // Single or multi-archive upload handler
-      const archiveDropzone = el("archive-dropzone");
-      const archiveInput = el("source-archive-input");
-
-      async function handleArchiveFiles(fileList) {
-        const files = Array.from(fileList || []).filter((f) => /\.(cbz|zip)$/i.test(f.name));
-        if (files.length === 0) {
-          setSourceFeedback("Choose one or more .cbz or .zip files.", "error");
-          return;
-        }
-        files.sort((a, b) => naturalCollator.compare(a.name, b.name));
-        el("archive-dz-title").textContent = files.length === 1
-          ? `Uploading ${files[0].name}…`
-          : `Uploading ${files.length} archives…`;
-        el("archive-dz-sub").textContent = "Please wait…";
-        setSourceFeedback(`Uploading ${files.length} ${files.length === 1 ? "archive" : "archives"}…`);
-
-        const uploaded = [];
-        try {
-          for (const file of files) {
-            const out = await uploadFile(file, "archive");
-            uploaded.push({ filename: out.filename, path: out.path, size: out.size });
-          }
-        } catch (err) {
-          el("archive-dz-title").textContent = "Upload failed";
-          el("archive-dz-sub").textContent = err.message;
-          setSourceFeedback(err.message, "error");
-          return;
-        }
-
-        if (uploaded.length === 1) {
-          state.bulkArchives = [];
-          renderBulkArchivesList();
-          el("source-uri").value = uploaded[0].path;
-          el("source-type").value = "archive";
-          el("archive-dz-title").textContent = uploaded[0].filename;
-          el("archive-dz-sub").textContent = `${formatBytes(uploaded[0].size)} · ready`;
-          setSourceFeedback(`Loaded archive: ${uploaded[0].filename}`, "ok");
-          await inspectCurrentSource();
-        } else {
-          state.bulkArchives = uploaded;
-          el("source-uri").value = "";
-          el("source-type").value = "archive";
-          el("chapter-range-wrap").hidden = true;
-          el("archive-dz-title").textContent = `${uploaded.length} archives ready to queue`;
-          el("archive-dz-sub").textContent = "Sorted naturally · click Queue to add all in order";
-          setSourceFeedback(`Staged ${uploaded.length} archives for bulk queuing.`, "ok");
-          const prepStatus = el("prep-prompt-status");
-          prepStatus.dataset.tone = "ok";
-          prepStatus.textContent = `Ready to slice ${uploaded.length} staged archives — click Generate Prompt & Contact Sheets.`;
-          renderBulkArchivesList();
-          updateElevenLabsEstimate();
-        }
-        syncRecentSourceChip();
-      }
-
-      el("source-archive-btn").addEventListener("click", (e) => {
-        e.stopPropagation();
-        archiveInput.click();
-      });
-      archiveDropzone.addEventListener("click", (e) => {
-        if (e.target.closest("button")) return;
-        archiveInput.click();
-      });
-      archiveDropzone.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          archiveInput.click();
-        }
-      });
-      archiveDropzone.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        archiveDropzone.dataset.dragover = "true";
-      });
-      archiveDropzone.addEventListener("dragleave", () => {
-        delete archiveDropzone.dataset.dragover;
-      });
-      archiveDropzone.addEventListener("drop", (e) => {
-        e.preventDefault();
-        delete archiveDropzone.dataset.dragover;
-        if (e.dataTransfer?.files?.length) handleArchiveFiles(e.dataTransfer.files);
-      });
-      archiveInput.addEventListener("change", (e) => {
-        if (e.target.files?.length) handleArchiveFiles(e.target.files);
-        e.target.value = "";
-      });
-      el("bulk-clear-btn").addEventListener("click", () => {
-        state.bulkArchives = [];
-        renderBulkArchivesList();
-        el("archive-dz-title").textContent = "Drop .cbz / .zip archives here";
-        el("archive-dz-sub").textContent = "Select multiple files at once to bulk-queue chapters";
-        setSourceFeedback("");
-      });
-
-      function updateElevenLabsEstimate() {
-        const hasByo = Boolean(state.uploadedAudioPath);
-        const isEL = el("tts-provider").value === "elevenlabs";
-        el("tts-model-wrap").hidden = !isEL;
-        el("elevenlabs-estimate-wrap").hidden = !isEL || hasByo;
-        if (!isEL || hasByo) return;
-
-        const model = el("tts-model").value;
-        const isFlash = model === "eleven_flash_v2_5";
-        const main = el("elevenlabs-estimate-main");
-        const sub = el("elevenlabs-estimate-sub");
-
-        if (state.scriptEstimate) {
-          const e = state.scriptEstimate;
-          const activeCredits = isFlash ? e.elevenlabs_credits_flash_v2_5 : e.elevenlabs_credits_multilingual_v2;
-          const otherCredits = isFlash ? e.elevenlabs_credits_multilingual_v2 : e.elevenlabs_credits_flash_v2_5;
-          const otherLabel = isFlash ? "Multilingual v2" : "Flash v2.5";
-          main.innerHTML = "";
-          const strong = document.createElement("strong");
-          strong.textContent = `${activeCredits.toLocaleString()} credits`;
-          main.append(strong, ` (${e.characters.toLocaleString()} chars · ${e.words.toLocaleString()} words · ~${e.est_duration_min} min)`);
-          sub.textContent = `${otherLabel}: ${otherCredits.toLocaleString()} credits`;
-          return;
-        }
-
-        const chCount = getSelectedChapterRange().count;
-        const minChars = chCount * 1500;
-        const maxChars = chCount * 2000;
-        const mult = isFlash ? 0.5 : 1.0;
-        const minCred = Math.ceil(minChars * mult);
-        const maxCred = Math.ceil(maxChars * mult);
-        main.innerHTML = "";
-        const strong = document.createElement("strong");
-        strong.textContent = `~${minCred.toLocaleString()}–${maxCred.toLocaleString()} credits`;
-        main.append(strong, ` for ${chCount} ${chCount === 1 ? "chapter" : "chapters"}`);
-        sub.textContent = `Est. ${minChars.toLocaleString()}–${maxChars.toLocaleString()} chars (${isFlash ? "Flash v2.5: 0.5x" : "Multilingual v2: 1.0x"})`;
-      }
-
-      async function inspectCurrentSource() {
-        const src = el("source-uri").value.trim();
-        if (!src) {
-          if (state.bulkArchives.length >= 2) {
-            setSourceFeedback(
-              `Staged ${state.bulkArchives.length} archives ready for prompt generation or bulk queuing.`,
-              "ok"
-            );
-          }
-          return;
-        }
-        setSourceFeedback("Inspecting source…");
-        try {
-          const res = await fetch("/api/inspect", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ source: src, source_id: el("source-type").value || null }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || `Inspect failed (${res.status})`);
-          state.inspectedChapterCount = data.chapter_count || 0;
-          if (data.source_id && !el("source-type").value) {
-            el("source-type").value = data.source_id;
-          }
-          setSourceFeedback(
-            `Found ${data.chapter_count} ${data.chapter_count === 1 ? "chapter" : "chapters"} via ${data.label}`,
-            "ok"
-          );
-          const rangeWrap = el("chapter-range-wrap");
-          if (data.chapter_count > 1) {
-            rangeWrap.hidden = false;
-            el("chapter-start").max = String(data.chapter_count);
-            el("chapter-end").max = String(data.chapter_count);
-            el("chapter-start").value = "1";
-            el("chapter-end").value = String(data.chapter_count);
-            el("range-all-btn").textContent = `All ${data.chapter_count}`;
-          } else {
-            rangeWrap.hidden = true;
-          }
-          syncQueueModeUI();
-          updateElevenLabsEstimate();
-        } catch (err) {
-          state.inspectedChapterCount = 0;
-          el("chapter-range-wrap").hidden = true;
-          setSourceFeedback(err.message, "error");
-          updatePresetSummary();
-        }
-      }
-
-      el("inspect-source-btn").addEventListener("click", inspectCurrentSource);
-      el("source-uri").addEventListener("input", () => {
-        if (el("source-uri").value.trim() && state.bulkArchives.length > 0) {
-          state.bulkArchives = [];
-          renderBulkArchivesList();
-        }
-        syncRecentSourceChip();
-      });
-      el("reuse-source-btn").addEventListener("click", () => {
-        if (!state.lastSource) return;
-        el("source-uri").value = state.lastSource;
-        el("source-type").value = state.lastSourceId || "";
-        syncRecentSourceChip();
-        inspectCurrentSource();
-      });
-      el("range-ch1-btn").addEventListener("click", () => {
-        el("chapter-start").value = "1";
-        el("chapter-end").value = "1";
-        updatePresetSummary();
-        updateElevenLabsEstimate();
-      });
-      el("range-all-btn").addEventListener("click", () => {
-        el("chapter-start").value = "1";
-        el("chapter-end").value = String(Math.max(1, state.inspectedChapterCount || 1));
-        updatePresetSummary();
-        updateElevenLabsEstimate();
-      });
-      el("chapter-start").addEventListener("input", () => {
-        updatePresetSummary();
-        updateElevenLabsEstimate();
-      });
-      el("chapter-end").addEventListener("input", () => {
-        updatePresetSummary();
-        updateElevenLabsEstimate();
-      });
-      el("chapters-per-job").addEventListener("input", updatePresetSummary);
-      for (const radio of document.querySelectorAll('input[name="queue_mode"]')) {
-        radio.addEventListener("change", syncQueueModeUI);
-      }
-      el("tts-model").addEventListener("change", updateElevenLabsEstimate);
-
-      // Script mode toggle, recap prompt workflow & upload
-      function syncScriptModePanels() {
-        const mode = document.querySelector('input[name="script_mode"]:checked')?.value || "prompt";
-        el("script-prompt-wrap").hidden = mode !== "prompt";
-        el("script-upload-wrap").hidden = mode !== "upload";
-      }
-      for (const radio of document.querySelectorAll('input[name="script_mode"]')) {
-        radio.addEventListener("change", syncScriptModePanels);
-      }
-
-      function showPreppedChapter(val) {
-        const openBtn = el("open-sheets-btn");
-        if (typeof val === "string" && val.startsWith("batch:")) {
-          const bIdx = parseInt(val.slice(6), 10) || 0;
-          const batch = state.preppedBatches[bIdx];
-          if (!batch) return;
-          el("prep-prompt-text").value = batch.prompt_text || "";
-          el("prep-chapter-meta").textContent = `${batch.chapter_ids.length} ch · ${batch.panel_count} panels · ${batch.sheet_count} sheets`;
-          openBtn.textContent = "Open Batch Sheets";
-          return;
-        }
-        openBtn.textContent = "Open Contact Sheets";
-        if (val === "all") {
-          const totalPanels = state.preppedChapters.reduce((sum, c) => sum + (c.panel_count || 0), 0);
-          const totalSheets = state.preppedChapters.reduce((sum, c) => sum + (c.sheet_count || 0), 0);
-          el("prep-prompt-text").value = state.combinedPromptText || "";
-          el("prep-chapter-meta").textContent = `${state.preppedChapters.length} ch · ${totalPanels} panels · ${totalSheets} sheets (JSON array)`;
-          return;
-        }
-        const idx = parseInt(val, 10) || 0;
-        const item = state.preppedChapters[idx];
-        if (!item) return;
-        el("prep-prompt-text").value = item.prompt_text || "";
-        el("prep-chapter-meta").textContent = `${item.panel_count} panels · ${item.sheet_count} contact sheets`;
-      }
-
-      function syncScriptProgressUI() {
-        const ids = state.scriptChapterIds || [];
-        const hasScript = ids.length > 0 && Boolean(state.uploadedScriptPath);
-        el("save-pasted-script-btn").textContent = hasScript ? "Add Batch to Script" : "Validate & Use Script";
-        el("replace-pasted-script-btn").hidden = !hasScript;
-        el("clear-pasted-script-btn").hidden = !hasScript;
-
-        const wrap = el("script-progress-wrap");
-        if (!hasScript) {
-          wrap.hidden = true;
-          return;
-        }
-        wrap.hidden = false;
-        const targetTotal = Math.max(
-          state.preppedChapters.length || 0,
-          getSelectedChapterRange().count || 0
-        );
-        const summary = el("script-progress-summary");
-        summary.innerHTML = "";
-        const strong = document.createElement("strong");
-        if (targetTotal > ids.length) {
-          strong.textContent = `${ids.length} / ${targetTotal}`;
-          summary.append(strong, " chapters ready");
-        } else {
-          strong.textContent = `${ids.length}`;
-          summary.append(strong, ` ${ids.length === 1 ? "chapter" : "chapters"} ready`);
-        }
-        el("script-progress-chapters").textContent = ids.join(", ");
-      }
-
-      function resetScriptState() {
-        el("paste-script-json").value = "";
-        el("pasted-script-status").dataset.tone = "";
-        el("pasted-script-status").textContent = "No script validated yet";
-        state.uploadedScriptPath = null;
-        state.scriptChapterIds = [];
-        state.scriptEstimate = null;
-        state.readableScript = "";
-        state.voChunks = [];
-        el("script-file-label").textContent = "No file selected";
-        el("script-file-label").dataset.tone = "";
-        el("vo-script-wrap").hidden = true;
-        el("vo-script-preview").value = "";
-        el("vo-chunk-select").innerHTML = "";
-        el("vo-chunk-select").hidden = true;
-        syncScriptProgressUI();
-        updateElevenLabsEstimate();
-      }
-
-      function syncVoChunkPreview() {
-        const sel = el("vo-chunk-select");
-        const val = sel.value;
-        if (val && val !== "all" && state.voChunks.length > 1) {
-          const chunk = state.voChunks[parseInt(val, 10) || 0];
-          el("vo-script-preview").value = chunk?.text || "";
-          return;
-        }
-        el("vo-script-preview").value = state.readableScript || "";
-      }
-
-      function syncReadableScriptBox() {
-        const hasText = Boolean(state.readableScript && state.readableScript.trim());
-        el("vo-script-wrap").hidden = !hasText;
-        const sel = el("vo-chunk-select");
-        if (!hasText) {
-          sel.innerHTML = "";
-          sel.hidden = true;
-          return;
-        }
-        sel.innerHTML = "";
-        if (state.voChunks.length > 1) {
-          state.voChunks.forEach((chunk, idx) => {
-            const opt = document.createElement("option");
-            opt.value = String(idx);
-            opt.textContent = `${chunk.label} (~${chunk.est_duration_min} min · ${chunk.characters.toLocaleString()} chars)`;
-            sel.appendChild(opt);
-          });
-          const allOpt = document.createElement("option");
-          allOpt.value = "all";
-          allOpt.textContent = `All chapters combined (${state.readableScript.trim().length.toLocaleString()} chars)`;
-          sel.appendChild(allOpt);
-          sel.value = "0";
-          sel.hidden = false;
-        } else {
-          sel.hidden = true;
-        }
-        syncVoChunkPreview();
-      }
-
-      el("vo-chunk-select").addEventListener("change", syncVoChunkPreview);
-
-      el("prep-prompt-btn").addEventListener("click", async () => {
-        const source = el("source-uri").value.trim();
-        const hasBulk = state.bulkArchives.length >= 2;
-        const status = el("prep-prompt-status");
-        if (!source && !hasBulk) {
-          el("source-uri").focus();
-          status.dataset.tone = "error";
-          status.textContent = "Enter or upload a source path first.";
-          return;
-        }
-        const btn = el("prep-prompt-btn");
-        btn.disabled = true;
-        status.dataset.tone = "";
-        status.textContent = hasBulk
-          ? `Slicing ${state.bulkArchives.length} staged archives and generating adaptive contact sheets…`
-          : "Slicing panels and generating adaptive contact sheets…";
-        try {
-          const range = getSelectedChapterRange();
-          const chPerPrompt = Math.max(1, parseInt(el("chapters-per-prompt").value, 10) || 3);
-          const payload = hasBulk
-            ? {
-                sources: state.bulkArchives.map((a) => a.path),
-                source_id: "archive",
-                chapters_per_prompt: chPerPrompt,
-              }
-            : {
-                source,
-                source_id: el("source-type").value || null,
-                chapter_start: range.chapter_start,
-                chapter_end: range.chapter_end,
-                chapters_per_prompt: chPerPrompt,
-              };
-          const res = await fetch("/api/prep-prompt", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || `Prep prompt failed (${res.status})`);
-          state.prepOutDir = data.out_dir || null;
-          state.combinedPromptText = data.combined_prompt_text || "";
-          state.preppedChapters = data.chapters || [];
-          state.preppedBatches = data.batches || [];
-          const sel = el("prep-chapter-select");
-          sel.innerHTML = "";
-          if (state.preppedBatches.length > 1) {
-            state.preppedBatches.forEach((b, idx) => {
-              const opt = document.createElement("option");
-              opt.value = `batch:${idx}`;
-              opt.textContent = `${b.label} (${b.sheet_count} sheets)`;
-              sel.appendChild(opt);
-            });
-          }
-          if (state.preppedChapters.length > 1) {
-            const allOpt = document.createElement("option");
-            allOpt.value = "all";
-            allOpt.textContent = `All ${state.preppedChapters.length} chapters (Combined JSON array)`;
-            sel.appendChild(allOpt);
-          }
-          state.preppedChapters.forEach((ch, i) => {
-            const opt = document.createElement("option");
-            opt.value = String(i);
-            opt.textContent = ch.chapter_id;
-            sel.appendChild(opt);
-          });
-          sel.hidden = sel.options.length <= 1;
-          el("prep-result-wrap").hidden = state.preppedChapters.length === 0;
-          if (state.preppedBatches.length > 1) {
-            sel.value = "batch:0";
-            showPreppedChapter("batch:0");
-          } else if (state.preppedChapters.length > 1) {
-            sel.value = "all";
-            showPreppedChapter("all");
-          } else if (state.preppedChapters.length === 1) {
-            showPreppedChapter("0");
-          }
-          status.dataset.tone = "ok";
-          status.textContent = state.preppedBatches.length > 1
-            ? `Prepared ${state.preppedChapters.length} chapters in ${state.preppedBatches.length} batches. Copy Batch 1, paste response below, then advance.`
-            : `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets.`;
-          syncScriptProgressUI();
-        } catch (err) {
-          status.dataset.tone = "error";
-          status.textContent = err.message;
-        } finally {
-          btn.disabled = false;
-        }
-      });
-
-      el("prep-chapter-select").addEventListener("change", (e) => {
-        showPreppedChapter(e.target.value);
-      });
-
-      el("open-sheets-btn").addEventListener("click", async () => {
-        const val = el("prep-chapter-select").value;
-        let targetPath = null;
-        if (typeof val === "string" && val.startsWith("batch:")) {
-          targetPath = state.preppedBatches[parseInt(val.slice(6), 10) || 0]?.sheets_dir;
-        } else if (val === "all") {
-          targetPath = state.prepOutDir;
-        } else {
-          targetPath = state.preppedChapters[parseInt(val, 10) || 0]?.sheets_dir;
-        }
-        if (!targetPath) return;
-        try {
-          await fetch("/api/open-folder", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: targetPath }),
-          });
-        } catch {
-          // Non-fatal
-        }
-      });
-
-      el("download-vo-script-btn").addEventListener("click", () => {
-        const sel = el("vo-chunk-select");
-        const val = sel.value;
-        let text = state.readableScript;
-        let fname = "script.txt";
-        if (val && val !== "all" && state.voChunks.length > 1) {
-          const idx = parseInt(val, 10) || 0;
-          const chunk = state.voChunks[idx];
-          if (chunk) {
-            text = chunk.text || "";
-            fname = `script_part${chunk.index}.txt`;
-          }
-        }
-        if (!text) return;
-        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = fname;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      });
-
-      async function submitPastedScript(modeOverride = null) {
-        const raw = el("paste-script-json").value.trim();
-        const status = el("pasted-script-status");
-        if (!raw) {
-          status.dataset.tone = "error";
-          status.textContent = "Paste JSON first.";
-          return;
-        }
-        const effectiveMode = modeOverride || (state.uploadedScriptPath ? "append" : "replace");
-        status.dataset.tone = "";
-        status.textContent = effectiveMode === "append" ? "Merging batch…" : "Validating…";
-        try {
-          const chPerChunk = Math.max(1, parseInt(el("chapters-per-prompt").value, 10) || 3);
-          const res = await fetch("/api/save-script", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              raw_json: raw,
-              pronunciations: collectPronunciations(),
-              mode: effectiveMode,
-              existing_script_path: effectiveMode === "append" ? state.uploadedScriptPath : null,
-              vo_chapters_per_chunk: chPerChunk,
-            }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || `Validation failed (${res.status})`);
-          state.uploadedScriptPath = data.path;
-          state.scriptChapterIds = data.chapter_ids || [];
-          state.scriptEstimate = data.estimate || null;
-          state.readableScript = data.readable_script || "";
-          state.voChunks = data.vo_chunks || [];
-          syncReadableScriptBox();
-          syncScriptProgressUI();
-
-          const added = data.added_count || 0;
-          const replaced = data.replaced_count || 0;
-          const deltaLabel = effectiveMode === "append"
-            ? ` (+${added} added${replaced ? `, ${replaced} updated` : ""})`
-            : "";
-          status.dataset.tone = "ok";
-          status.textContent = `Ready · ${state.scriptChapterIds.length} ch${deltaLabel} · ${data.estimate?.beats || 0} beats · ${(data.estimate?.characters || 0).toLocaleString()} chars`;
-          updateElevenLabsEstimate();
-
-          if (effectiveMode === "append") {
-            el("paste-script-json").value = "";
-            const sel = el("prep-chapter-select");
-            if (sel.value && sel.value.startsWith("batch:")) {
-              const curIdx = parseInt(sel.value.slice(6), 10) || 0;
-              if (curIdx + 1 < state.preppedBatches.length) {
-                const nextVal = `batch:${curIdx + 1}`;
-                sel.value = nextVal;
-                showPreppedChapter(nextVal);
-                showToast(`Merged batch — switched prompt to ${state.preppedBatches[curIdx + 1].label}.`, "ok");
-                return;
-              }
-            }
-            showToast(`Merged script · ${state.scriptChapterIds.length} chapters ready.`, "ok");
-          } else {
-            el("paste-script-json").value = "";
-            if (state.preppedBatches.length > 1) {
-              const sel = el("prep-chapter-select");
-              if (sel.value === "batch:0") {
-                sel.value = "batch:1";
-                showPreppedChapter("batch:1");
-              }
-            }
-          }
-        } catch (err) {
-          status.dataset.tone = "error";
-          status.textContent = err.message;
-          updateElevenLabsEstimate();
-        }
-      }
-
-      el("save-pasted-script-btn").addEventListener("click", () => submitPastedScript(null));
-      el("replace-pasted-script-btn").addEventListener("click", () => submitPastedScript("replace"));
-      el("clear-pasted-script-btn").addEventListener("click", () => {
-        resetScriptState();
-        showToast("Cleared accumulated script.", "ok");
-      });
-
-      el("script-upload-btn").addEventListener("click", () => el("script-file-input").click());
-      el("script-file-input").addEventListener("change", async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const lbl = el("script-file-label");
-        lbl.textContent = `Uploading ${file.name}…`;
-        try {
-          const out = await uploadFile(file, "script");
-          state.uploadedScriptPath = out.path;
-          lbl.textContent = out.filename;
-          lbl.dataset.tone = "ok";
-          const estRes = await fetch("/api/estimate-script", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              script_path: out.path,
-              pronunciations: collectPronunciations(),
-            }),
-          });
-          if (estRes.ok) {
-            const estData = await estRes.json();
-            state.scriptChapterIds = estData.chapter_ids || [];
-            state.scriptEstimate = estData.estimate || null;
-            state.readableScript = estData.readable_script || "";
-            state.voChunks = estData.vo_chunks || [];
-            syncReadableScriptBox();
-            syncScriptProgressUI();
-            updateElevenLabsEstimate();
-          }
-        } catch (err) {
-          resetScriptState();
-          lbl.textContent = err.message;
-          lbl.dataset.tone = "error";
-        }
-        e.target.value = "";
-      });
-
-      // BYO voiceover drag & drop (single file or multi-part auto-join)
-      const byoDropzone = el("byo-dropzone");
-      const byoInput = el("byo-file-input");
-      const byoTitle = el("byo-title");
-      const byoSub = el("byo-sub");
-      const byoClear = el("byo-clear-btn");
-
-      function renderByoPartsUI() {
-        const wrap = el("byo-parts-wrap");
-        const list = el("byo-parts-list");
-        const count = el("byo-parts-count");
-        if (state.byoAudioParts.length < 2) {
-          wrap.hidden = true;
-          list.innerHTML = "";
-          return;
-        }
-        wrap.hidden = false;
-        count.textContent = `${state.byoAudioParts.length} audio parts (joined in order)`;
-        list.innerHTML = "";
-        state.byoAudioParts.forEach((part, idx) => {
-          const row = document.createElement("div");
-          row.className = "bulk-item";
-
-          const name = document.createElement("span");
-          name.className = "bulk-item-name";
-          name.textContent = `${idx + 1}. ${part.filename}`;
-          name.title = part.path;
-
-          const right = document.createElement("div");
-          right.style.display = "flex";
-          right.style.alignItems = "center";
-          right.style.gap = "8px";
-          right.style.flexShrink = "0";
-
-          const size = document.createElement("span");
-          size.className = "bulk-item-meta";
-          size.textContent = formatBytes(part.size);
-
-          const rm = document.createElement("button");
-          rm.type = "button";
-          rm.className = "compact ghost icon-btn";
-          rm.setAttribute("aria-label", `Remove audio part ${part.filename}`);
-          rm.textContent = "×";
-          rm.addEventListener("click", async () => {
-            state.byoAudioParts.splice(idx, 1);
-            await syncJoinedByoAudio();
-          });
-
-          right.append(size, rm);
-          row.append(name, right);
-          list.appendChild(row);
-        });
-      }
-
-      async function syncJoinedByoAudio() {
-        renderByoPartsUI();
-        if (state.byoAudioParts.length === 0) {
-          state.uploadedAudioPath = null;
-          byoTitle.textContent = "Drop 1 or more narration audio files here";
-          byoSub.textContent = "Multiple parts are auto-sorted and joined seamlessly";
-          byoClear.hidden = true;
-          syncByoState();
-          return;
-        }
-        if (state.byoAudioParts.length === 1) {
-          const single = state.byoAudioParts[0];
-          state.uploadedAudioPath = single.path;
-          byoTitle.textContent = single.filename;
-          byoSub.textContent = "Ready — will align with faster-whisper";
-          byoClear.hidden = false;
-          syncByoState();
-          return;
-        }
-        byoTitle.textContent = `Joining ${state.byoAudioParts.length} audio parts…`;
-        byoSub.textContent = "Trimming dead air and stitching into one WAV";
-        byoClear.hidden = false;
-        try {
-          const res = await fetch("/api/join-audio", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              audio_paths: state.byoAudioParts.map((p) => p.path),
-              gap_s: 0.25,
-            }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || `Audio join failed (${res.status})`);
-          state.uploadedAudioPath = data.path;
-          byoTitle.textContent = `${data.part_count} parts joined (${formatDuration(data.duration_s)})`;
-          byoSub.textContent = `${data.filename} — ready for faster-whisper alignment`;
-          syncByoState();
-        } catch (err) {
-          state.uploadedAudioPath = null;
-          byoTitle.textContent = "Join failed";
-          byoSub.textContent = err.message;
-          syncByoState();
-        }
-      }
-
-      async function handleByoFiles(fileList, { append = false } = {}) {
-        const files = Array.from(fileList || []).filter((f) => /\.(mp3|wav|ogg|flac|m4a)$/i.test(f.name));
-        if (files.length === 0) {
-          showToast("Choose one or more .mp3, .wav, .ogg, .flac, or .m4a files.", "error");
-          return;
-        }
-        files.sort((a, b) => naturalCollator.compare(a.name, b.name));
-        byoTitle.textContent = files.length === 1
-          ? `Uploading ${files[0].name}…`
-          : `Uploading ${files.length} audio parts…`;
-        byoSub.textContent = "Validating audio file(s)";
-        const uploaded = [];
-        try {
-          for (const file of files) {
-            const out = await uploadFile(file, "audio");
-            uploaded.push({ filename: out.filename, path: out.path, size: out.size });
-          }
-        } catch (err) {
-          byoTitle.textContent = "Upload failed";
-          byoSub.textContent = err.message;
-          return;
-        }
-        if (append && state.byoAudioParts.length > 0) {
-          state.byoAudioParts = [...state.byoAudioParts, ...uploaded];
-        } else {
-          state.byoAudioParts = uploaded;
-        }
-        state.byoAudioParts.sort((a, b) => naturalCollator.compare(a.filename, b.filename));
-        await syncJoinedByoAudio();
-      }
-
-      let byoAppendMode = false;
-      el("byo-add-part-btn").addEventListener("click", () => {
-        byoAppendMode = true;
-        byoInput.click();
-      });
-      byoDropzone.addEventListener("click", (e) => {
-        if (e.target === byoClear) return;
-        byoAppendMode = state.byoAudioParts.length > 0;
-        byoInput.click();
-      });
-      byoDropzone.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          byoAppendMode = state.byoAudioParts.length > 0;
-          byoInput.click();
-        }
-      });
-      byoDropzone.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        byoDropzone.dataset.dragover = "true";
-      });
-      byoDropzone.addEventListener("dragleave", () => {
-        delete byoDropzone.dataset.dragover;
-      });
-      byoDropzone.addEventListener("drop", (e) => {
-        e.preventDefault();
-        delete byoDropzone.dataset.dragover;
-        if (e.dataTransfer?.files?.length) {
-          handleByoFiles(e.dataTransfer.files, { append: state.byoAudioParts.length > 0 });
-        }
-      });
-      byoInput.addEventListener("change", (e) => {
-        if (e.target.files?.length) {
-          handleByoFiles(e.target.files, { append: byoAppendMode });
-        }
-        byoAppendMode = false;
-        e.target.value = "";
-      });
-      byoClear.addEventListener("click", (e) => {
-        e.stopPropagation();
-        state.byoAudioParts = [];
-        syncJoinedByoAudio();
-      });
-
-      // BGM picker
-      el("bgm-btn").addEventListener("click", () => el("bgm-file-input").click());
-      el("bgm-file-input").addEventListener("change", async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const lbl = el("bgm-label");
-        lbl.textContent = `Uploading ${file.name}…`;
-        try {
-          const out = await uploadFile(file, "bgm");
-          state.uploadedBgmPath = out.path;
-          lbl.textContent = out.filename;
-          lbl.dataset.tone = "ok";
-          el("bgm-clear-btn").hidden = false;
-        } catch (err) {
-          state.uploadedBgmPath = null;
-          lbl.textContent = err.message;
-          lbl.dataset.tone = "error";
-        }
-        e.target.value = "";
-      });
-      el("bgm-clear-btn").addEventListener("click", () => {
-        state.uploadedBgmPath = null;
-        el("bgm-label").textContent = "Auto ambient bed";
-        el("bgm-label").dataset.tone = "";
-        el("bgm-clear-btn").hidden = true;
-      });
-
-      // Pronunciation dictionary editor
-      const pronRows = el("pron-rows");
-      function addPronRow(term = "", phonetic = "") {
-        const row = document.createElement("div");
-        row.className = "dict-row";
-        const termInput = document.createElement("input");
-        termInput.type = "text";
-        termInput.placeholder = "Display name (e.g. Sung Jin-Woo)";
-        termInput.value = term;
-        const phonInput = document.createElement("input");
-        phonInput.type = "text";
-        phonInput.placeholder = "Spoken form (e.g. Sung Jin Woo)";
-        phonInput.value = phonetic;
-        const rmBtn = document.createElement("button");
-        rmBtn.type = "button";
-        rmBtn.className = "compact ghost";
-        rmBtn.textContent = "Remove";
-        rmBtn.addEventListener("click", () => row.remove());
-        row.append(termInput, phonInput, rmBtn);
-        pronRows.appendChild(row);
-      }
-      el("add-pron-btn").addEventListener("click", () => addPronRow());
-      el("export-script-hint-btn").addEventListener("click", () => {
-        const note = el("script-tip-note");
-        note.hidden = !note.hidden;
-      });
-      addPronRow();
-
-      function collectPronunciations() {
-        const map = {};
-        for (const row of pronRows.querySelectorAll(".dict-row")) {
-          const [termInput, phonInput] = row.querySelectorAll("input");
-          const k = termInput?.value.trim() || "";
-          const v = phonInput?.value.trim() || "";
-          if (k && v) map[k] = v;
-        }
-        return Object.keys(map).length > 0 ? map : null;
-      }
-
-      for (const node of document.querySelectorAll('input[name="mode"], input[name="quality"], input[name="caption_style"], #encoder-select')) {
-        node.addEventListener("change", updatePresetSummary);
-      }
-      for (const radio of document.querySelectorAll('input[name="bulk_mode"]')) {
-        radio.addEventListener("change", () => {
-          renderBulkArchivesList();
-          updatePresetSummary();
-        });
-      }
-
-      // Series profiles
-      function renderProfilesSelect(profiles) {
-        state.profiles = Array.isArray(profiles) ? profiles : [];
-        const sel = el("profile-select");
-        const prev = state.selectedProfileName;
-        sel.innerHTML = "";
-        const emptyOpt = document.createElement("option");
-        emptyOpt.value = "";
-        emptyOpt.textContent = "Series profile: None";
-        sel.appendChild(emptyOpt);
-        for (const p of state.profiles) {
-          const opt = document.createElement("option");
-          opt.value = p.name;
-          opt.textContent = p.name;
-          sel.appendChild(opt);
-        }
-        if (prev && state.profiles.some((p) => p.name === prev)) {
-          sel.value = prev;
-        } else {
-          state.selectedProfileName = "";
-          sel.value = "";
-        }
-        el("delete-profile-btn").hidden = !state.selectedProfileName;
-      }
-
-      async function loadProfiles() {
-        try {
-          const res = await fetch("/api/profiles");
-          if (!res.ok) return;
-          const data = await res.json();
-          renderProfilesSelect(data.profiles || []);
-        } catch {
-          // Non-fatal
-        }
-      }
-
-      function applyProfile(profile) {
-        if (!profile) return;
-        el("profile-name-input").value = profile.name || "";
-        const modeR = document.querySelector(`input[name="mode"][value="${profile.mode || "recap"}"]`);
-        if (modeR) modeR.checked = true;
-        const qR = document.querySelector(`input[name="quality"][value="${profile.fast ? "fast" : "hq"}"]`);
-        if (qR) qR.checked = true;
-        const csR = document.querySelector(`input[name="caption_style"][value="${profile.caption_style || "outline"}"]`);
-        if (csR) csR.checked = true;
-        if (profile.encoder) el("encoder-select").value = profile.encoder;
-        el("opt-captions").checked = profile.captions !== false;
-        el("opt-karaoke").checked = profile.karaoke !== false;
-
-        if (profile.tts_provider) {
-          el("tts-provider").value = profile.tts_provider;
-          loadVoices(profile.tts_provider).then(() => {
-            if (profile.tts_voice) el("tts-voice").value = profile.tts_voice;
-          });
-        }
-        if (profile.tts_model) el("tts-model").value = profile.tts_model;
-
-        if (profile.bgm_path) {
-          state.uploadedBgmPath = profile.bgm_path;
-          el("bgm-label").textContent = profile.bgm_label || shortName(profile.bgm_path);
-          el("bgm-label").dataset.tone = "ok";
-          el("bgm-clear-btn").hidden = false;
-        } else {
-          state.uploadedBgmPath = null;
-          el("bgm-label").textContent = "Auto ambient bed";
-          el("bgm-label").dataset.tone = "";
-          el("bgm-clear-btn").hidden = true;
-        }
-
-        if (profile.output_dir) {
-          el("output-path").value = profile.output_dir;
-        }
-        if (profile.last_source) {
-          state.lastSource = profile.last_source;
-          syncRecentSourceChip();
-        }
-
-        pronRows.innerHTML = "";
-        const entries = Object.entries(profile.pronunciations || {});
-        if (entries.length > 0) {
-          for (const [k, v] of entries) addPronRow(k, v);
-        } else {
-          addPronRow();
-        }
-        updatePresetSummary();
-        updateElevenLabsEstimate();
-      }
-
-      el("profile-select").addEventListener("change", (e) => {
-        const name = e.target.value;
-        state.selectedProfileName = name;
-        el("delete-profile-btn").hidden = !name;
-        const found = state.profiles.find((p) => p.name === name);
-        if (found) applyProfile(found);
-      });
-
-      el("save-profile-btn").addEventListener("click", async () => {
-        const name = (el("profile-name-input").value || state.selectedProfileName || "").trim();
-        if (!name) {
-          el("profile-name-input").focus();
-          showToast("Enter a series profile name first.", "error");
-          return;
-        }
-        const shared = buildSharedOptions();
-        const payload = {
-          name,
-          ...shared,
-          bgm_label: state.uploadedBgmPath ? el("bgm-label").textContent : null,
-          output_dir: el("output-path").value.trim() || null,
-          last_source: state.lastSource || el("source-uri").value.trim() || null,
-        };
-        try {
-          const res = await fetch("/api/profiles", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || "Could not save profile.");
-          state.selectedProfileName = name;
-          renderProfilesSelect(data.profiles || []);
-          showToast(`Saved profile "${name}".`, "ok");
-        } catch (err) {
-          showToast(err.message || "Could not save profile.", "error");
-        }
-      });
-
-      el("delete-profile-btn").addEventListener("click", async () => {
-        const name = state.selectedProfileName;
-        if (!name) return;
-        try {
-          const res = await fetch(`/api/profiles/${encodeURIComponent(name)}`, { method: "DELETE" });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || "Could not delete profile.");
-          state.selectedProfileName = "";
-          el("profile-name-input").value = "";
-          renderProfilesSelect(data.profiles || []);
-          showToast(`Deleted profile "${name}".`, "ok");
-        } catch (err) {
-          showToast(err.message || "Could not delete profile.", "error");
-        }
-      });
-      el("tts-provider").addEventListener("change", (e) => {
-        loadVoices(e.target.value);
-        updateElevenLabsEstimate();
-      });
-
-      el("clear-composer-btn").addEventListener("click", () => {
-        clearChapterComposer({ focusSource: true });
-      });
-
-      // Preview loader
-      function loadPreviewForJob(job) {
-        if (!job || !job.job_id) return;
-        state.previewJobId = job.job_id;
-        state.previewOutputPath = job.output_path || null;
-        monitorFrame.dataset.hasVideo = "true";
-        monitorEmpty.hidden = true;
-        previewVideo.hidden = false;
-        previewVideo.src = `/api/jobs/${encodeURIComponent(job.job_id)}/video`;
-        previewVideo.load();
-        monitorTitle.textContent = job.label || "Preview monitor";
-        openPreviewFolderBtn.hidden = false;
-      }
-
-      openPreviewFolderBtn.addEventListener("click", async () => {
-        const body = state.previewJobId
-          ? { job_id: state.previewJobId }
-          : (state.previewOutputPath ? { path: state.previewOutputPath } : null);
-        if (!body) return;
-        try {
-          const res = await fetch("/api/open-folder", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.detail || "Could not open folder.");
-          }
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-      });
-
-      // SSE + Queue synchronization
-      function closeStream() {
-        if (state.eventSource) {
-          state.eventSource.close();
-          state.eventSource = null;
-        }
-        state.subscribedJobId = null;
-      }
-
-      function applyActiveProgress(evt, jobLabel = "") {
-        const baseStage = evt.chapter_id ? `${evt.stage} · ${evt.chapter_id}` : (evt.stage || "working");
-        progStage.textContent = jobLabel ? `${jobLabel} — ${baseStage}` : baseStage;
-        progMessage.textContent = evt.message || "";
-        progMessage.dataset.tone = evt.status === "error" ? "error" : (evt.status === "done" ? "done" : "");
-        progressBar.dataset.status = evt.status || "running";
-
-        if (evt.total > 0) {
-          progressBar.max = evt.total;
-          progressBar.value = Math.min(evt.current, evt.total);
-          progCount.textContent = `${evt.current} / ${evt.total}`;
-        } else if (evt.status === "done") {
-          progressBar.max = 100;
-          progressBar.value = 100;
-          progCount.textContent = "Complete";
-        } else if (evt.status === "cancelled" || evt.status === "idle") {
-          progressBar.max = 100;
-          progressBar.value = 0;
-          progCount.textContent = "—";
-        } else {
-          progressBar.removeAttribute("value");
-          progCount.textContent = "—";
-        }
-        progTime.textContent = `Elapsed ${formatDuration(evt.elapsed_s)} · ETA ${formatDuration(evt.eta_s)}`;
-        cancelBtn.hidden = !(evt.status === "running" || evt.status === "queued");
-      }
-
-      function statusBadgeInfo(job) {
-        if (job.status === "running") return { text: "Rendering", tone: "accent" };
-        if (job.status === "queued") return { text: `Queued${job.queue_position ? ` #${job.queue_position}` : ""}`, tone: "" };
-        if (job.status === "done") return { text: "Done", tone: "ok" };
-        if (job.status === "error") return { text: "Failed", tone: "error" };
-        if (job.status === "cancelled") return { text: "Cancelled", tone: "warn" };
-        return { text: job.status || "Idle", tone: "" };
-      }
-
-      function renderQueueUI() {
-        const jobs = state.jobs;
-        const runningJob = jobs.find((j) => j.status === "running" && !j.done) || null;
-        const queuedJobs = jobs.filter((j) => j.status === "queued" && !j.done);
-        const finishedJobs = jobs.filter((j) => j.done);
-
-        state.activeJobId = runningJob ? runningJob.job_id : (queuedJobs[0]?.job_id || null);
-
-        // Topbar & queue summary
-        if (runningJob) {
-          setTopbarState("running", queuedJobs.length > 0 ? `Rendering · ${queuedJobs.length} queued` : "Rendering");
-          queueSummary.textContent = queuedJobs.length > 0 ? `1 active · ${queuedJobs.length} queued` : "1 active";
-        } else if (queuedJobs.length > 0) {
-          setTopbarState("running", `${queuedJobs.length} queued`);
-          queueSummary.textContent = `${queuedJobs.length} queued`;
-        } else if (finishedJobs.some((j) => j.status === "error") && !finishedJobs.some((j) => j.status === "done")) {
-          setTopbarState("error", "Failed");
-          queueSummary.textContent = `${finishedJobs.length} finished`;
-        } else if (finishedJobs.some((j) => j.status === "done")) {
-          setTopbarState("done", "Complete");
-          queueSummary.textContent = `${finishedJobs.length} finished`;
-        } else {
-          setTopbarState("idle", "Ready");
-          queueSummary.textContent = "Idle";
-        }
-
-        clearFinishedBtn.hidden = finishedJobs.length === 0;
-
-        // Active progress box summary
-        if (runningJob) {
-          applyActiveProgress(runningJob, runningJob.label);
-        } else if (queuedJobs.length > 0) {
-          applyActiveProgress(queuedJobs[0], queuedJobs[0].label);
-        } else if (finishedJobs.length > 0) {
-          const latest = finishedJobs[finishedJobs.length - 1];
-          applyActiveProgress(latest, latest.label);
-        } else {
-          progStage.textContent = "Idle";
-          progCount.textContent = "—";
-          progMessage.dataset.tone = "";
-          progMessage.textContent = "Add a chapter or bulk-queue multiple chapters to begin.";
-          progTime.textContent = "Elapsed 0:00 · ETA —";
-          progressBar.dataset.status = "idle";
-          progressBar.max = 100;
-          progressBar.value = 0;
-          cancelBtn.hidden = true;
-        }
-
-        // Queue list rows
-        queueList.innerHTML = "";
-        if (jobs.length === 0) {
-          const empty = document.createElement("div");
-          empty.className = "queue-empty";
-          empty.textContent = "No jobs queued yet. Chapters render one at a time in order.";
-          queueList.appendChild(empty);
-          return;
-        }
-
-        for (const job of jobs) {
-          const card = document.createElement("div");
-          card.className = "queue-item";
-          card.dataset.status = job.status;
-
-          const top = document.createElement("div");
-          top.className = "queue-item-top";
-
-          const title = document.createElement("span");
-          title.className = "queue-item-title";
-          title.textContent = job.label || job.job_id;
-          title.title = job.source || job.label;
-
-          const badgeMeta = statusBadgeInfo(job);
-          const badge = document.createElement("span");
-          badge.className = "status-pill";
-          if (badgeMeta.tone) badge.dataset.tone = badgeMeta.tone;
-          badge.textContent = badgeMeta.text;
-
-          top.append(title, badge);
-
-          const sub = document.createElement("div");
-          sub.className = "queue-item-sub";
-          const presetTag = `${job.mode === "cinematic" ? "2.5D" : "Recap"} · ${job.fast ? "720p" : "1080p"}`;
-          if (job.status === "running") {
-            sub.textContent = `${presetTag} · ${job.stage || "running"}${job.total > 0 ? ` (${job.current}/${job.total})` : ""}`;
-          } else if (job.status === "error" && job.error) {
-            sub.textContent = job.error;
-          } else if (job.output_path) {
-            sub.textContent = `${presetTag} · ${shortName(job.output_path)}`;
-          } else {
-            sub.textContent = `${presetTag} · ${job.message || job.status}`;
-          }
-
-          const actions = document.createElement("div");
-          actions.className = "queue-item-actions";
-
-          if (job.status === "running" && !job.done) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "compact danger";
-            btn.textContent = "Cancel";
-            btn.addEventListener("click", () => cancelJob(job.job_id));
-            actions.appendChild(btn);
-          } else if (job.status === "queued" && !job.done) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "compact ghost";
-            btn.textContent = "Remove";
-            btn.addEventListener("click", () => removeJob(job.job_id));
-            actions.appendChild(btn);
-          } else if (job.done) {
-            if (job.status === "done") {
-              const prevBtn = document.createElement("button");
-              prevBtn.type = "button";
-              prevBtn.className = "compact";
-              prevBtn.textContent = state.previewJobId === job.job_id ? "Playing" : "Preview";
-              prevBtn.addEventListener("click", () => {
-                loadPreviewForJob(job);
-                renderQueueUI();
-              });
-              const openBtn = document.createElement("button");
-              openBtn.type = "button";
-              openBtn.className = "compact ghost";
-              openBtn.textContent = "Open Folder";
-              openBtn.addEventListener("click", () => openFolderForJob(job.job_id));
-              actions.append(prevBtn, openBtn);
-            }
-            if ((job.status === "error" || job.status === "cancelled") && job.can_retry !== false) {
-              const retryBtn = document.createElement("button");
-              retryBtn.type = "button";
-              retryBtn.className = "compact";
-              retryBtn.textContent = "Retry";
-              retryBtn.addEventListener("click", () => retryJob(job.job_id));
-              actions.appendChild(retryBtn);
-            }
-            const dismissBtn = document.createElement("button");
-            dismissBtn.type = "button";
-            dismissBtn.className = "compact ghost";
-            dismissBtn.textContent = "Dismiss";
-            dismissBtn.addEventListener("click", () => removeJob(job.job_id));
-            actions.appendChild(dismissBtn);
-          }
-
-          card.append(top, sub, actions);
-          queueList.appendChild(card);
-        }
-      }
-
-      async function openFolderForJob(jobId) {
-        try {
-          const res = await fetch("/api/open-folder", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ job_id: jobId }),
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.detail || "Could not open folder.");
-          }
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-      }
-
-      async function cancelJob(jobId) {
-        try {
-          await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
-          await refreshQueue();
-        } catch (err) {
-          showToast(err.message || "Could not cancel job.", "error");
-        }
-      }
-
-      async function retryJob(jobId) {
-        try {
-          const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || "Could not retry job.");
-          showToast(`Re-queued "${data.label || jobId}" with checkpoints enabled.`, "ok");
-          await refreshQueue();
-        } catch (err) {
-          showToast(err.message || "Could not retry job.", "error");
-        }
-      }
-
-      async function removeJob(jobId) {
-        try {
-          const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.detail || "Could not remove job.");
-          }
-          if (state.subscribedJobId === jobId) closeStream();
-          await refreshQueue();
-        } catch (err) {
-          showToast(err.message || "Could not remove job.", "error");
-        }
-      }
-
-      function ensureStreamAttached() {
-        const targetJob =
-          state.jobs.find((j) => j.status === "running" && !j.done) ||
-          state.jobs.find((j) => j.status === "queued" && !j.done) ||
-          null;
-        if (!targetJob) {
-          closeStream();
-          return;
-        }
-        if (state.subscribedJobId === targetJob.job_id && state.eventSource) {
-          return;
-        }
-        closeStream();
-        state.subscribedJobId = targetJob.job_id;
-        const es = new EventSource(`/api/jobs/${encodeURIComponent(targetJob.job_id)}/events`);
-        state.eventSource = es;
-
-        es.onmessage = (msg) => {
-          try {
-            const evt = JSON.parse(msg.data);
-            const idx = state.jobs.findIndex((j) => j.job_id === targetJob.job_id);
-            if (idx >= 0) {
-              Object.assign(state.jobs[idx], {
-                stage: evt.stage,
-                message: evt.message,
-                current: evt.current,
-                total: evt.total,
-                chapter_id: evt.chapter_id,
-                elapsed_s: evt.elapsed_s,
-                eta_s: evt.eta_s,
-                status: evt.status,
-                output_path: evt.output_path || state.jobs[idx].output_path,
-                error: evt.error,
-                done: evt.status === "done" || evt.status === "error" || evt.status === "cancelled",
-              });
-            }
-            renderQueueUI();
-
-            if (evt.status === "done") {
-              const doneJob = state.jobs.find((j) => j.job_id === targetJob.job_id);
-              if (doneJob) {
-                if (!state.previewJobId) {
-                  loadPreviewForJob(doneJob);
-                }
-                showToast(`Finished: ${doneJob.label}`, "ok");
-              }
-              closeStream();
-              refreshQueue();
-            } else if (evt.status === "error") {
-              const errJob = state.jobs.find((j) => j.job_id === targetJob.job_id);
-              showToast(`Failed: ${errJob?.label || targetJob.job_id} — ${evt.message || "Error"}`, "error");
-              closeStream();
-              refreshQueue();
-            } else if (evt.status === "cancelled") {
-              closeStream();
-              refreshQueue();
-            }
-          } catch {
-            // Ignore heartbeat
-          }
-        };
-
-        es.onerror = () => {
-          if (state.eventSource === es) {
-            closeStream();
-            setTimeout(refreshQueue, 1200);
-          }
-        };
-      }
-
-      async function refreshQueue() {
-        try {
-          const res = await fetch("/api/jobs");
-          if (!res.ok) return;
-          const data = await res.json();
-          state.jobs = Array.isArray(data.jobs) ? data.jobs : [];
-          renderQueueUI();
-          ensureStreamAttached();
-        } catch {
-          // Ignore transient poll error
-        }
-      }
-
-      cancelBtn.addEventListener("click", () => {
-        if (!state.activeJobId) return;
-        cancelJob(state.activeJobId);
-      });
-
-      clearFinishedBtn.addEventListener("click", async () => {
-        try {
-          await fetch("/api/jobs/clear-finished", { method: "POST" });
-          await refreshQueue();
-        } catch (err) {
-          showToast(err.message || "Could not clear finished jobs.", "error");
-        }
-      });
-
-      function buildSharedOptions() {
-        return {
-          mode: document.querySelector('input[name="mode"]:checked')?.value || "recap",
-          fast: document.querySelector('input[name="quality"]:checked')?.value === "fast",
-          encoder: el("encoder-select").value || "auto",
-          captions: el("opt-captions").checked,
-          caption_style: document.querySelector('input[name="caption_style"]:checked')?.value || "outline",
-          karaoke: el("opt-karaoke").checked,
-          resume: el("opt-resume").checked,
-          tts_provider: el("tts-provider").value || "edge",
-          tts_voice: el("tts-voice").value || null,
-          tts_model: el("tts-provider").value === "elevenlabs" ? el("tts-model").value : null,
-          bgm_path: state.uploadedBgmPath,
-          pronunciations: collectPronunciations(),
-        };
-      }
-
-      el("render-form").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        if (state.isSubmitting) return;
-
-        const scriptMode = document.querySelector('input[name="script_mode"]:checked')?.value;
-        const shared = buildSharedOptions();
-        const outVal = el("output-path").value.trim() || null;
-
-        // Case 1: Multiple uploaded archives staged (separate bulk queue OR single combined video)
-        if (state.bulkArchives.length >= 2) {
-          if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
-            showToast(
-              scriptMode === "prompt"
-                ? "Paste and validate your beats.json before queuing."
-                : "Upload a beats.json file before queuing.",
-              "error"
-            );
-            return;
-          }
-          const scriptPath = (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null;
-          const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
-          state.isSubmitting = true;
-          renderBtn.disabled = true;
-          try {
-            let toastMsg = "";
-            if (bMode === "combined") {
-              const firstStem = state.bulkArchives[0].filename.replace(/\.(cbz|zip)$/i, "");
-              const res = await fetch("/api/render", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  ...shared,
-                  sources: state.bulkArchives.map((a) => a.path),
-                  source_id: "archive",
-                  output: outVal,
-                  label: `${firstStem} + ${state.bulkArchives.length - 1} more`,
-                  script_path: scriptPath,
-                  audio_path: state.uploadedAudioPath,
-                }),
-              });
-              const data = await res.json().catch(() => ({}));
-              if (!res.ok) throw new Error(data.detail || `Failed to queue combined video (${res.status})`);
-              toastMsg = `Queued combined video (${state.bulkArchives.length} chapters) — ready for more.`;
-            } else {
-              const items = state.bulkArchives.map((arch) => ({
-                ...shared,
-                source: arch.path,
-                source_id: "archive",
-                label: arch.filename.replace(/\.(cbz|zip)$/i, ""),
-                script_path: scriptPath,
-                audio_path: arch.audio_path || null,
-              }));
-              const res = await fetch("/api/render/bulk", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ items, output_dir: outVal }),
-              });
-              const data = await res.json().catch(() => ({}));
-              if (!res.ok) throw new Error(data.detail || `Failed to bulk queue (${res.status})`);
-              const count = (data.jobs || []).length;
-              toastMsg = `Queued ${count} chapters — ready for more.`;
-            }
-            clearChapterComposer({ focusSource: false });
-            showToast(toastMsg, "ok");
-            await refreshQueue();
-          } catch (err) {
-            showToast(err.message || "Could not queue chapters.", "error");
-          } finally {
-            state.isSubmitting = false;
-            renderBtn.disabled = false;
-            updatePresetSummary();
-          }
-          return;
-        }
-
-        // Single source path validation
-        const source = el("source-uri").value.trim();
-        if (!source) {
-          el("source-uri").focus();
-          setSourceFeedback("Enter a source path or upload .cbz/.zip archive(s) first.", "error");
-          return;
-        }
-
-        if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
-          showToast(
-            scriptMode === "prompt"
-              ? "Paste and validate your beats.json before queuing."
-              : "Upload a beats.json file before queuing.",
-            "error"
-          );
-          return;
-        }
-
-        const range = getSelectedChapterRange();
-        const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
-        const isBulkRange = !el("chapter-range-wrap").hidden && qMode === "bulk" && range.count > 1;
-        const basePayload = {
-          ...shared,
-          source,
-          source_id: el("source-type").value || null,
-          output: outVal,
-          chapter_start: range.chapter_start,
-          chapter_end: range.chapter_end,
-          script_path: (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null,
-          audio_path: state.uploadedAudioPath,
-        };
-
-        state.isSubmitting = true;
-        renderBtn.disabled = true;
-        try {
-          let toastMsg = "";
-          if (isBulkRange) {
-            const perJob = Math.max(1, parseInt(el("chapters-per-job").value, 10) || 1);
-            const res = await fetch("/api/render/bulk", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                base: basePayload,
-                chapters_per_job: perJob,
-              }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || `Failed to bulk queue (${res.status})`);
-            const count = (data.jobs || []).length;
-            toastMsg = `Queued ${count} ${count === 1 ? "job" : "jobs"} — composer cleared for next chapter.`;
-          } else {
-            const res = await fetch("/api/render", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(basePayload),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || `Failed to queue (${res.status})`);
-            toastMsg = `Queued "${data.label || shortName(source)}" — ready for another chapter.`;
-          }
-
-          state.lastSource = source;
-          state.lastSourceId = el("source-type").value || "";
-          clearChapterComposer({ focusSource: false });
-          showToast(toastMsg, "ok");
-          await refreshQueue();
-        } catch (err) {
-          showToast(err.message || "Could not start render.", "error");
-        } finally {
-          state.isSubmitting = false;
-          renderBtn.disabled = false;
-          updatePresetSummary();
-        }
-      });
-
-      // Boot
-      updatePresetSummary();
-      syncScriptModePanels();
-      syncQueueModeUI();
-      syncByoState();
-      syncRecentSourceChip();
-      loadSources();
-      loadProfiles();
-      loadVoices(el("tts-provider").value);
-      refreshQueue();
-    })();
-  </script>
+  <!-- Reusable Native Confirmation <dialog> -->
+  <dialog id="confirm-dialog" class="studio-modal" closedby="closerequest" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="modal-head">
+      <h2 id="confirm-title">Confirm action</h2>
+    </div>
+    <div class="modal-body">
+      <p id="confirm-message" class="modal-copy"></p>
+    </div>
+    <form method="dialog" class="modal-foot">
+      <button type="submit" value="cancel" class="ghost" id="confirm-cancel-btn" autofocus>Cancel</button>
+      <button type="submit" value="confirm" class="danger" id="confirm-ok-btn">Confirm</button>
+    </form>
+  </dialog>
+
+  <!-- Keyboard Shortcuts <dialog> -->
+  <dialog id="shortcuts-dialog" class="studio-modal" closedby="any" aria-labelledby="shortcuts-title">
+    <div class="modal-head">
+      <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+      <form method="dialog">
+        <button type="submit" value="close" class="compact ghost" aria-label="Close shortcuts">Close</button>
+      </form>
+    </div>
+    <div class="modal-body">
+      <div class="shortcut-list">
+        <div class="shortcut-row">
+          <span>Switch workflow step</span>
+          <span class="shortcut-keys"><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></span>
+        </div>
+        <div class="shortcut-row">
+          <span>Undo composer change</span>
+          <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Z</kbd></span>
+        </div>
+        <div class="shortcut-row">
+          <span>Redo composer change</span>
+          <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></span>
+        </div>
+        <div class="shortcut-row">
+          <span>Redo (alternate)</span>
+          <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Y</kbd></span>
+        </div>
+        <div class="shortcut-row">
+          <span>Add to render queue</span>
+          <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>
+        </div>
+        <div class="shortcut-row">
+          <span>Show keyboard shortcuts</span>
+          <span class="shortcut-keys"><kbd>?</kbd></span>
+        </div>
+        <div class="shortcut-row">
+          <span>Close active dialog</span>
+          <span class="shortcut-keys"><kbd>Esc</kbd></span>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/static/studio.js" defer></script>
 </body>
 </html>
