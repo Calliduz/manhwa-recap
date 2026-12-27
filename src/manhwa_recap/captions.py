@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import OrderedDict
 from pathlib import Path
 import re
 
@@ -246,8 +247,11 @@ class CaptionRenderer:
         self.active_color = active_color
         self.text_color = text_color
         self.pill_color = pill_color
-        # Cache maps (frame_w, frame_h, chunk_idx, active_word_idx) -> (x0, y0, rgb_f32, alpha_f32)
-        self._pill_cache: dict[tuple[int, int, int, int], tuple[int, int, np.ndarray, np.ndarray]] = {}
+        # Bounded LRU cache: (frame_w, frame_h, chunk_idx, active_word_idx) -> (x0, y0, rgb_f32, alpha_f32)
+        self._max_cache_entries = 32
+        self._pill_cache: OrderedDict[tuple[int, int, int, int], tuple[int, int, np.ndarray, np.ndarray]] = (
+            OrderedDict()
+        )
         self._font_cache: dict[int, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 
     def _get_font(self, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -476,6 +480,10 @@ class CaptionRenderer:
         if cached is None:
             cached = self._build_pill(frame_w, frame_h, chunk_idx, active_idx)
             self._pill_cache[cache_key] = cached
+            while len(self._pill_cache) > self._max_cache_entries:
+                self._pill_cache.popitem(last=False)
+        else:
+            self._pill_cache.move_to_end(cache_key)
 
         x0, y0, rgb, alpha = cached
         pill_h, pill_w = alpha.shape[:2]

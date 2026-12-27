@@ -205,6 +205,30 @@ def test_caption_renderer_safe_zone_karaoke_fade_and_cache():
     assert (lxs.max() - lxs.min() + 1) <= int(0.84 * 1080) + 2
 
 
+def test_caption_renderer_lru_cache_is_bounded():
+    words = [
+        WordTiming(text=f"Word{i}.", start=float(i), end=float(i) + 0.8)
+        for i in range(45)
+    ]
+    chunks = chunk_captions(words)
+    assert len(chunks) == 45
+    renderer = CaptionRenderer(chunks, width=360, height=640)
+    base = np.zeros((640, 360, 3), dtype=np.uint8)
+
+    for i in range(45):
+        _ = renderer.stamp(base, float(i) + 0.4, karaoke=True)
+        assert len(renderer._pill_cache) <= 32
+
+    assert len(renderer._pill_cache) == 32
+    oldest_key = next(iter(renderer._pill_cache))
+    assert oldest_key == (360, 640, 13, 0)
+
+    # Touching oldest_key promotes it to most-recently-used before next eviction
+    _ = renderer.stamp(base, 13.4, karaoke=True)
+    assert next(iter(renderer._pill_cache)) == (360, 640, 14, 0)
+    assert next(reversed(renderer._pill_cache)) == oldest_key
+
+
 def test_synthesize_sfx_cues():
     for cue in ("impact", "whoosh", "slash", "riser"):
         audio = synthesize_sfx(cue, sr=44100)
