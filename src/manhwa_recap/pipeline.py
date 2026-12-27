@@ -18,7 +18,11 @@ import cv2
 import numpy as np
 
 from manhwa_recap.align import align_byo_audio, build_timeline
-from manhwa_recap.audio import filter_sfx_events, load_and_loop_bgm, master_audio_mix
+from manhwa_recap.audio import (
+    build_mood_reactive_bgm,
+    filter_sfx_events,
+    master_audio_mix,
+)
 from manhwa_recap.captions import (
     CaptionRenderer,
     chunk_captions,
@@ -307,6 +311,7 @@ def _checkpoint_valid(
         or meta.get("fps") != fps
         or meta.get("mode") != mode
         or meta.get("captions") != cfg.captions
+        or meta.get("caption_style", "pill") != cfg.caption_style
         or meta.get("karaoke") != cfg.karaoke
         or meta.get("codec") != codec
     ):
@@ -317,6 +322,30 @@ def _checkpoint_valid(
     if not verify_segment_file(seg_mp4):
         return None
     return meta
+
+
+def _timeline_mood_spans(
+    timeline: list[TimelineSegment],
+    fps: int,
+    fallback_mood: str,
+    chapter_dur_s: float,
+) -> list[tuple[float, float, str]]:
+    if not timeline or fps <= 0:
+        return [(0.0, max(0.0, chapter_dur_s), fallback_mood)] if chapter_dur_s > 0.0 else []
+    spans: list[tuple[float, float, str]] = []
+    for seg in timeline:
+        s = seg.start_frame / float(fps)
+        e = (seg.start_frame + seg.n_frames) / float(fps)
+        if e <= s:
+            continue
+        m = seg.mood or fallback_mood
+        if spans and spans[-1][2] == m and s <= spans[-1][1] + 0.05:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], e), m)
+        else:
+            spans.append((s, e, m))
+    if not spans:
+        return [(0.0, max(0.0, chapter_dur_s), fallback_mood)] if chapter_dur_s > 0.0 else []
+    return spans
 
 
 def _dominant_mood(beat_sheet: BeatSheet) -> str:
@@ -459,7 +488,9 @@ def _render_chapter_segment(
     total_frames = max(1, int(round(chapter_dur_s * cfg.fps)))
     chunks = chunk_captions(chapter_words) if (cfg.captions and chapter_words) else []
     caption_renderer = (
-        CaptionRenderer(chunks, width=width, height=height) if cfg.captions and chunks else None
+        CaptionRenderer(chunks, width=width, height=height, style=cfg.caption_style)
+        if cfg.captions and chunks
+        else None
     )
     impact_guard = ImpactCooldown()
     items = _render_group_items(timeline)
@@ -927,6 +958,7 @@ def run_pipeline(
     all_voice_pcms: list[np.ndarray] = []
     all_words: list[WordTiming] = []
     all_sfx: list[tuple[float, str]] = []
+    all_mood_spans: list[tuple[float, float, str]] = []
     mood_votes: Counter[str] = Counter()
     global_time_offset_s = 0.0
     rolling_recap = ""
@@ -967,7 +999,23 @@ def run_pipeline(
                 ]
                 if meta.get("chapter_recap"):
                     rolling_recap = str(meta["chapter_recap"])
-                mood_votes[str(meta.get("dominant_mood", "tense"))] += 1
+                ch_dom_mood = str(meta.get("dominant_mood", "tense"))
+                raw_spans = meta.get("mood_spans")
+                if isinstance(raw_spans, list) and raw_spans:
+                    all_mood_spans.extend(
+                        (
+                            global_time_offset_s + float(sp[0]),
+                            global_time_offset_s + float(sp[1]),
+                            str(sp[2]),
+                        )
+                        for sp in raw_spans
+                        if isinstance(sp, (list, tuple)) and len(sp) == 3
+                    )
+                else:
+                    all_mood_spans.append(
+                        (global_time_offset_s, global_time_offset_s + ch_dur_s, ch_dom_mood)
+                    )
+                mood_votes[ch_dom_mood] += 1
                 segment_paths.append(seg_mp4)
                 all_voice_pcms.append(ch_voice)
                 all_words.extend(ch_words)
@@ -1126,6 +1174,7 @@ def run_pipeline(
 
         ch_sfx = [(seg.start_frame / float(cfg.fps), cue) for seg in timeline for cue in seg.sfx]
         dom_mood = _dominant_mood(beat_sheet)
+        ch_mood_spans = _timeline_mood_spans(timeline, cfg.fps, dom_mood, ch_dur_s)
         meta = {
             "chapter_id": ch_ref.id,
             "chapter_recap": beat_sheet.chapter_recap,
@@ -1135,10 +1184,12 @@ def run_pipeline(
             "mode": cfg.mode,
             "codec": codec,
             "captions": cfg.captions,
+            "caption_style": cfg.caption_style,
             "karaoke": cfg.karaoke,
             "duration_s": ch_dur_s,
             "n_frames": n_frames,
             "dominant_mood": dom_mood,
+            "mood_spans": [[s, e, m] for s, e, m in ch_mood_spans],
             "voice_pcm_path": str(voice_npy),
             "words": [w.model_dump() for w in ch_words],
             "sfx_events": [[t_s, cue] for t_s, cue in ch_sfx],
@@ -1149,6 +1200,10 @@ def run_pipeline(
         if beat_sheet.chapter_recap.strip():
             rolling_recap = beat_sheet.chapter_recap.strip()
         mood_votes[dom_mood] += 1
+        all_mood_spans.extend(
+            (global_time_offset_s + s, global_time_offset_s + e, m)
+            for s, e, m in ch_mood_spans
+        )
         segment_paths.append(seg_mp4)
         all_voice_pcms.append(ch_voice)
         all_words.extend(
@@ -1182,7 +1237,13 @@ def run_pipeline(
     total_dur_s = voice_master.shape[1] / float(SAMPLE_RATE)
     dominant_series_mood = mood_votes.most_common(1)[0][0] if mood_votes else "tense"
     bgm_path = Path(cfg.bgm_path).expanduser() if cfg.bgm_path else None
-    bgm_stereo = load_and_loop_bgm(bgm_path, total_dur_s, mood=dominant_series_mood, sr=SAMPLE_RATE)
+    bgm_stereo = build_mood_reactive_bgm(
+        bgm_path,
+        total_dur_s,
+        mood_spans=all_mood_spans,
+        default_mood=dominant_series_mood,
+        sr=SAMPLE_RATE,
+    )
     sfx_to_mix = filter_sfx_events(all_sfx, mode=cfg.mode)
     mixed_audio = master_audio_mix(
         voice_master,

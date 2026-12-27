@@ -117,3 +117,32 @@ def test_downstream_models_and_literal_validation():
 
     with pytest.raises(ValueError):
         RenderConfig(source="ch01", mode="invalid")
+    assert RenderConfig(source="ch01").caption_style == "outline"
+    assert RenderConfig(source="ch01", caption_style="pill").caption_style == "pill"
+    with pytest.raises(ValueError):
+        RenderConfig(source="ch01", caption_style="neon_box")
+
+
+def test_series_profiles_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from manhwa_recap.config import (
+        delete_series_profile,
+        load_series_profiles,
+        save_series_profile,
+    )
+
+    profiles_file = tmp_path / "profiles.json"
+    monkeypatch.setenv("MANHWA_RECAP_PROFILES_PATH", str(profiles_file))
+    assert load_series_profiles() == {}
+
+    save_series_profile(
+        "Solo Leveling",
+        {"pronunciations": {"Sung Jin-Woo": "Sung Jin Woo"}, "caption_style": "outline"},
+    )
+    loaded = load_series_profiles()
+    assert "Solo Leveling" in loaded
+    assert loaded["Solo Leveling"]["pronunciations"] == {"Sung Jin-Woo": "Sung Jin Woo"}
+
+    delete_series_profile("Solo Leveling")
+    assert load_series_profiles() == {}
+    with pytest.raises(KeyError):
+        delete_series_profile("Solo Leveling")

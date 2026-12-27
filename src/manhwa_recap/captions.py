@@ -7,9 +7,12 @@ from collections import OrderedDict
 from pathlib import Path
 import re
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from typing import Literal
 
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from manhwa_recap.config import FONTS_DIR
 from manhwa_recap.models import CaptionChunk, WordTiming
 
 _HARD_PUNCT = frozenset({".", "!", "?", "—"})
@@ -18,15 +21,21 @@ _CLOSING_WRAPPERS = "\"'”’)]}»"
 _WORD_CHAR_RE = re.compile(r"[^\w]")
 
 _FONT_CANDIDATES = (
-    "arialbd.ttf",
+    "Montserrat-ExtraBold.ttf",
+    "Poppins-ExtraBold.ttf",
+    "seguibl.ttf",
+    "C:/Windows/Fonts/seguibl.ttf",
+    "ariblk.ttf",
+    "C:/Windows/Fonts/ariblk.ttf",
     "segoeuib.ttf",
+    "C:/Windows/Fonts/segoeuib.ttf",
+    "arialbd.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
     "DejaVuSans-Bold.ttf",
     "LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-    "C:/Windows/Fonts/arialbd.ttf",
-    "C:/Windows/Fonts/segoeuib.ttf",
 )
 
 
@@ -207,6 +216,10 @@ def _load_font(font_path: str | Path | None, size: int) -> ImageFont.FreeTypeFon
     candidates: list[str] = []
     if font_path is not None:
         candidates.append(str(font_path))
+    if FONTS_DIR.is_dir():
+        for entry in sorted(FONTS_DIR.iterdir(), key=lambda p: p.name.lower()):
+            if entry.is_file() and entry.suffix.lower() in {".ttf", ".otf"}:
+                candidates.append(str(entry))
     candidates.extend(_FONT_CANDIDATES)
 
     for candidate in candidates:
@@ -232,6 +245,8 @@ class CaptionRenderer:
         *,
         font_path: str | Path | None = None,
         font_size: int | None = None,
+        style: Literal["pill", "outline"] = "pill",
+        active_scale: float = 1.08,
         fade_s: float = 0.09,
         active_color: tuple[int, int, int] = (255, 224, 102),
         text_color: tuple[int, int, int] = (248, 250, 252),
@@ -243,6 +258,8 @@ class CaptionRenderer:
         self.height = int(height)
         self.font_path = font_path
         self.font_size = font_size
+        self.style: Literal["pill", "outline"] = "outline" if style == "outline" else "pill"
+        self.active_scale = max(1.0, float(active_scale))
         self.fade_s = max(0.0, float(fade_s))
         self.active_color = active_color
         self.text_color = text_color
@@ -364,16 +381,19 @@ class CaptionRenderer:
 
         base_size = self.font_size if self.font_size is not None else max(18, int(round(frame_w * 0.052)))
         min_size = max(10, int(round(frame_w * 0.02)))
-        pad_x = max(12, int(round(frame_w * 0.032)))
-        pad_y = max(6, int(round(safe_h * 0.14)))
+        is_outline = self.style == "outline"
+        pad_x = max(10, int(round(frame_w * (0.022 if is_outline else 0.032))))
+        pad_y = max(6, int(round(safe_h * (0.10 if is_outline else 0.14))))
         max_inner_w = max(8, max_pill_w - 2 * pad_x)
         max_inner_h = max(8, safe_h - 2 * pad_y)
 
         dummy = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
         dummy_draw = ImageDraw.Draw(dummy)
 
+        chosen_size = base_size
         chosen_font = self._get_font(base_size)
-        chosen_stroke = max(1, base_size // 18)
+        chosen_active_font = chosen_font
+        chosen_stroke = max(2 if is_outline else 1, base_size // (10 if is_outline else 18))
         chosen_widths: list[int] = []
         chosen_space = 8
         chosen_line_h = base_size
@@ -383,8 +403,19 @@ class CaptionRenderer:
         size = base_size
         while size >= min_size:
             font = self._get_font(size)
-            stroke_w = max(1, size // 18)
+            stroke_w = max(2 if is_outline else 1, size // (10 if is_outline else 18))
+            active_size = int(round(size * self.active_scale))
+            active_font = self._get_font(active_size) if (active_idx >= 0 and active_size > size) else font
             widths, space_w, line_h = self._measure_word_widths(dummy_draw, tokens, font, stroke_w)
+            if active_idx >= 0 and active_idx < len(tokens) and active_font is not font:
+                a_bbox = dummy_draw.textbbox(
+                    (0, 0),
+                    tokens[active_idx],
+                    font=active_font,
+                    stroke_width=stroke_w,
+                )
+                widths[active_idx] = max(widths[active_idx], a_bbox[2] - a_bbox[0])
+                line_h = max(line_h, a_bbox[3] - a_bbox[1])
             line_gap = max(2, line_h // 5)
             lines = self._wrap_tokens(tokens, widths, space_w, max_inner_w)
             widest_line = max(
@@ -392,7 +423,9 @@ class CaptionRenderer:
             )
             total_h = len(lines) * line_h + max(0, len(lines) - 1) * line_gap
 
+            chosen_size = size
             chosen_font = font
+            chosen_active_font = active_font
             chosen_stroke = stroke_w
             chosen_widths = widths
             chosen_space = space_w
@@ -415,34 +448,54 @@ class CaptionRenderer:
         pill_h = text_h + 2 * pad_y
 
         canvas = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
+        shadow_layer = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0)) if is_outline else None
+        shadow_draw = ImageDraw.Draw(shadow_layer) if shadow_layer is not None else None
         draw = ImageDraw.Draw(canvas)
-        radius = min(max(8, int(round(frame_w * 0.022))), pill_h // 2, pill_w // 2)
-        draw.rounded_rectangle(
-            (0, 0, pill_w - 1, pill_h - 1),
-            radius=radius,
-            fill=self.pill_color,
-        )
+        if not is_outline:
+            radius = min(max(8, int(round(frame_w * 0.022))), pill_h // 2, pill_w // 2)
+            draw.rounded_rectangle(
+                (0, 0, pill_w - 1, pill_h - 1),
+                radius=radius,
+                fill=self.pill_color,
+            )
 
-        # Anchor baseline using textbbox top offset per line for crisp vertical centering
+        shadow_dy = max(2, chosen_size // 12)
         y_cursor = pad_y
         for line, lw in zip(chosen_lines, line_widths):
             x_cursor = (pill_w - lw) // 2
-            line_text = " ".join(tokens[i] for i in line)
-            line_bbox = draw.textbbox((0, 0), line_text, font=chosen_font, stroke_width=chosen_stroke)
-            top_offset = line_bbox[1]
             for pos, tok_idx in enumerate(line):
                 tok = tokens[tok_idx]
-                fill_rgb = self.active_color if tok_idx == active_idx else self.text_color
+                is_active = tok_idx == active_idx
+                tok_font = chosen_active_font if is_active else chosen_font
+                tok_bbox = draw.textbbox((0, 0), tok, font=tok_font, stroke_width=chosen_stroke)
+                tok_h = max(1, tok_bbox[3] - tok_bbox[1])
+                y_draw = y_cursor + (chosen_line_h - tok_h) // 2 - tok_bbox[1]
+                fill_rgb = self.active_color if is_active else self.text_color
+                if shadow_draw is not None:
+                    shadow_draw.text(
+                        (x_cursor, y_draw + shadow_dy),
+                        tok,
+                        font=tok_font,
+                        fill=(0, 0, 0, 175),
+                        stroke_width=chosen_stroke,
+                        stroke_fill=(0, 0, 0, 175),
+                    )
                 draw.text(
-                    (x_cursor, y_cursor - top_offset),
+                    (x_cursor, y_draw),
                     tok,
-                    font=chosen_font,
+                    font=tok_font,
                     fill=(*fill_rgb, 255),
                     stroke_width=chosen_stroke,
-                    stroke_fill=(0, 0, 0, 220),
+                    stroke_fill=(0, 0, 0, 235 if is_outline else 220),
                 )
                 x_cursor += chosen_widths[tok_idx] + (chosen_space if pos < len(line) - 1 else 0)
             y_cursor += chosen_line_h + chosen_line_gap
+
+        if shadow_layer is not None:
+            blurred_shadow = shadow_layer.filter(
+                ImageFilter.GaussianBlur(radius=max(2, chosen_size // 16))
+            )
+            canvas = Image.alpha_composite(blurred_shadow, canvas)
 
         # Guarantee strict compliance with width <= 84% and vertical safe zone 76%–86%
         if pill_w > max_pill_w or pill_h > safe_h:

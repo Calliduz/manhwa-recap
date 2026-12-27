@@ -33,6 +33,9 @@ def test_ui_index_and_sources_endpoints():
     assert "clear-composer-btn" in r.text
     assert "toast-region" in r.text
     assert re.search(r'name="script_mode"\s+value="prompt"\s+checked', r.text)
+    assert "profile-select" in r.text
+    assert 'name="caption_style"' in r.text
+    assert 'name="bulk_mode"' in r.text
 
     s = client.get("/api/sources")
     assert s.status_code == 200
@@ -566,4 +569,101 @@ def test_prep_prompt_multiple_sources_list(tmp_path, monkeypatch):
     assert "Chapter_5" in body["combined_prompt_text"]
     assert "Chapter_6" in body["combined_prompt_text"]
     assert "JSON array" in body["combined_prompt_text"]
+
+
+def test_series_profiles_endpoints(tmp_path, monkeypatch):
+    monkeypatch.setenv("MANHWA_RECAP_PROFILES_PATH", str(tmp_path / "profiles.json"))
+    client = TestClient(create_app())
+
+    assert client.get("/api/profiles").json()["profiles"] == []
+
+    saved = client.post(
+        "/api/profiles",
+        json={
+            "name": "Reaper",
+            "mode": "recap",
+            "caption_style": "outline",
+            "pronunciations": {"Pyo Wol": "Pyoh Wohl"},
+            "tts_provider": "edge",
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["profile"]["name"] == "Reaper"
+    assert saved.json()["profile"]["pronunciations"] == {"Pyo Wol": "Pyoh Wohl"}
+
+    got = client.get("/api/profiles").json()["profiles"]
+    assert len(got) == 1 and got[0]["name"] == "Reaper"
+
+    deleted = client.delete("/api/profiles/Reaper")
+    assert deleted.status_code == 200
+    assert deleted.json()["profiles"] == []
+    assert client.delete("/api/profiles/Reaper").status_code == 404
+
+
+def test_combined_multi_archive_render_and_bulk_per_item_audio(tmp_path, monkeypatch):
+    import zipfile
+
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+
+    seen_cfgs = []
+
+    def fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        seen_cfgs.append(cfg)
+        out = Path(cfg.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+        return out
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", fake_pipeline)
+
+    cbz1 = upload_dir / "ch1.cbz"
+    cbz2 = upload_dir / "ch2.cbz"
+    for p in (cbz1, cbz2):
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("001.png", b"img")
+    aud1 = upload_dir / "ch1.mp3"
+    aud1.write_bytes(b"audio1")
+
+    client = TestClient(create_app())
+
+    # Combined single video from 2 staged archives
+    res_comb = client.post(
+        "/api/render",
+        json={
+            "sources": [str(cbz1), str(cbz2)],
+            "source_id": "archive",
+            "caption_style": "pill",
+            "label": "TwoChPack",
+        },
+    )
+    assert res_comb.status_code == 202
+    with client.stream("GET", f"/api/jobs/{res_comb.json()['job_id']}/events") as stream:
+        ev = _parse_sse_events("".join(stream.iter_text()))
+    assert ev[-1]["status"] == "done"
+    comb_cfg = seen_cfgs[0]
+    assert comb_cfg.source_id == "archive"
+    assert comb_cfg.caption_style == "pill"
+    assert Path(comb_cfg.source).is_dir()
+    assert len(list(Path(comb_cfg.source).glob("*.cbz"))) == 2
+
+    # Bulk queue passing per-item audio_path
+    res_bulk = client.post(
+        "/api/render/bulk",
+        json={
+            "items": [
+                {"source": str(cbz1), "audio_path": str(aud1), "label": "Ch1"},
+                {"source": str(cbz2), "audio_path": None, "label": "Ch2"},
+            ],
+            "output_dir": str(tmp_path / "bulk_out"),
+        },
+    )
+    assert res_bulk.status_code == 202
+    last_id = res_bulk.json()["jobs"][-1]["job_id"]
+    with client.stream("GET", f"/api/jobs/{last_id}/events") as stream:
+        ev2 = _parse_sse_events("".join(stream.iter_text()))
+    assert ev2[-1]["status"] == "done"
+    assert seen_cfgs[1].audio_path == str(aud1)
+    assert seen_cfgs[2].audio_path is None
 

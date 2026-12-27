@@ -199,6 +199,8 @@ def test_export_director_prompt_includes_sheets_schema_and_context(tmp_path: Pat
     assert "riser" not in content.lower()
     assert "sparingly" in content.lower()
     assert "whoosh" in content.lower()
+    assert "3-second" in content.lower()
+    assert "cliffhanger" in content.lower()
 
 
 def test_direct_with_gemini_requires_api_key(tmp_path: Path):
@@ -373,3 +375,4 @@ def test_build_readable_script_and_combined_director_prompt(tmp_path: Path):
     assert "001_01" in text and "002_01" in text
     assert "riser" not in text.lower()
     assert "sparingly" in text.lower()
+    assert "cliffhanger" in text.lower()

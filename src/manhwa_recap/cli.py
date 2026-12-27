@@ -81,6 +81,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="ONNX execution device preference (default: auto).",
     )
     p_render.add_argument("--no-captions", action="store_true", help="Disable burned-in captions and .srt.")
+    p_render.add_argument(
+        "--caption-style",
+        choices=("outline", "pill"),
+        default="outline",
+        help="Burned-in caption style: clean 'outline' or boxed 'pill' (default: outline).",
+    )
     p_render.add_argument("--no-karaoke", action="store_true", help="Disable active-word caption highlight.")
     p_render.add_argument("--fast-inpaint", action="store_true", help="Use fast OpenCV inpainting instead of LaMa.")
     p_render.add_argument("--hq-seg", action="store_true", help="Use BiRefNet_lite segmentation.")
@@ -211,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 renderer=args.renderer,
                 device=args.device,
                 captions=not args.no_captions,
+                caption_style=args.caption_style,
                 karaoke=not args.no_karaoke,
                 fast_inpaint=args.fast_inpaint,
                 hq_seg=args.hq_seg,

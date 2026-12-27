@@ -516,6 +516,38 @@
       flex-shrink: 0;
     }
 
+    .profile-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .profile-bar select {
+      flex: 1 1 160px;
+      min-height: 32px;
+    }
+
+    .profile-bar input[type="text"] {
+      flex: 1 1 150px;
+      min-height: 32px;
+    }
+
+    .bulk-item-audio {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ok-text);
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .estimate-strip {
       display: flex;
       flex-wrap: wrap;
@@ -1540,6 +1572,18 @@
 
   <main class="workspace">
     <form id="render-form" class="controls-col" autocomplete="off">
+      <!-- Series Profiles -->
+      <div class="profile-bar" aria-label="Series profiles">
+        <label class="visually-hidden" for="profile-select">Saved series profile</label>
+        <select id="profile-select">
+          <option value="">Series profile: None</option>
+        </select>
+        <label class="visually-hidden" for="profile-name-input">Profile name</label>
+        <input type="text" id="profile-name-input" placeholder="Save preset as…" autocorrect="off" autocapitalize="none" spellcheck="false">
+        <button type="button" class="compact" id="save-profile-btn">Save</button>
+        <button type="button" class="compact ghost" id="delete-profile-btn" hidden>Delete</button>
+      </div>
+
       <!-- Source -->
       <section class="section" aria-labelledby="sec-source">
         <div class="section-head">
@@ -1571,6 +1615,16 @@
               <div class="field-head-row">
                 <span class="field-label" id="bulk-files-count">0 archives staged</span>
                 <button type="button" class="compact ghost" id="bulk-clear-btn">Clear all</button>
+              </div>
+              <div class="segmented" role="radiogroup" aria-label="Multi-archive render mode">
+                <label class="seg-option">
+                  <input type="radio" name="bulk_mode" value="separate" checked>
+                  Bulk queue (separate videos)
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="bulk_mode" value="combined">
+                  Single combined video
+                </label>
               </div>
               <div class="bulk-list" id="bulk-files-list"></div>
             </div>
@@ -1871,6 +1925,19 @@
               </option>
             </div>
           </div>
+          <div class="field span-2">
+            <span class="field-label">Caption style</span>
+            <div class="segmented" role="radiogroup" aria-label="Caption style">
+              <label class="seg-option">
+                <input type="radio" name="caption_style" value="outline" checked>
+                Outlined (Clean)
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="caption_style" value="pill">
+                Dark Pill Box
+              </label>
+            </div>
+          </div>
           <div class="field">
             <label class="field-label" for="encoder-select">Encoder</label>
             <select id="encoder-select" name="encoder">
@@ -2038,7 +2105,9 @@
         inspectedChapterCount: 0,
         lastSource: null,
         lastSourceId: "",
-        bulkArchives: [], // [{ filename, path, size }]
+        bulkArchives: [], // [{ filename, path, size, audio_path?, audio_name? }]
+        profiles: [],
+        selectedProfileName: "",
         prepOutDir: null,
         combinedPromptText: "",
         preppedChapters: [],
@@ -2259,7 +2328,8 @@
 
       function getPlannedQueueCount() {
         if (state.bulkArchives.length >= 2) {
-          return state.bulkArchives.length;
+          const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
+          return bMode === "combined" ? 1 : state.bulkArchives.length;
         }
         const rangeWrap = el("chapter-range-wrap");
         const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
@@ -2280,7 +2350,10 @@
           : "1080×1920";
         const encMap = { auto: "Auto", qsv: "QSV", x264: "x264" };
         const enc = encMap[el("encoder-select").value] || "Auto";
-        el("preset-summary").textContent = `${mode} · ${res} · ${enc}`;
+        const capStyle = document.querySelector('input[name="caption_style"]:checked')?.value === "pill"
+          ? "Pill"
+          : "Outline";
+        el("preset-summary").textContent = `${mode} · ${res} · ${enc} · ${capStyle}`;
 
         const planned = getPlannedQueueCount();
         const hint = el("bulk-job-count-hint");
@@ -2289,7 +2362,10 @@
         }
         if (!state.isSubmitting) {
           if (state.bulkArchives.length >= 2) {
-            renderBtnLabel.textContent = `Queue ${state.bulkArchives.length} Chapters`;
+            const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
+            renderBtnLabel.textContent = bMode === "combined"
+              ? `Queue Combined (${state.bulkArchives.length} ch)`
+              : `Queue ${state.bulkArchives.length} Chapters`;
           } else if (planned > 1) {
             renderBtnLabel.textContent = `Queue ${planned} Jobs`;
           } else {
@@ -2352,7 +2428,10 @@
         }
 
         wrap.hidden = false;
-        count.textContent = `${state.bulkArchives.length} archives staged (queued in order)`;
+        const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
+        count.textContent = bMode === "combined"
+          ? `${state.bulkArchives.length} archives staged (combined into 1 video)`
+          : `${state.bulkArchives.length} archives staged (queued in order)`;
         list.innerHTML = "";
         state.bulkArchives.forEach((item, idx) => {
           const row = document.createElement("div");
@@ -2368,6 +2447,50 @@
           right.style.alignItems = "center";
           right.style.gap = "8px";
           right.style.flexShrink = "0";
+
+          if (bMode === "separate") {
+            if (item.audio_path) {
+              const aPill = document.createElement("span");
+              aPill.className = "bulk-item-audio";
+              aPill.textContent = item.audio_name || shortName(item.audio_path);
+              aPill.title = item.audio_path;
+              const clearA = document.createElement("button");
+              clearA.type = "button";
+              clearA.className = "compact ghost icon-btn";
+              clearA.setAttribute("aria-label", `Remove audio for ${item.filename}`);
+              clearA.textContent = "×";
+              clearA.addEventListener("click", () => {
+                delete item.audio_path;
+                delete item.audio_name;
+                renderBulkArchivesList();
+              });
+              right.append(aPill, clearA);
+            } else {
+              const fileInp = document.createElement("input");
+              fileInp.type = "file";
+              fileInp.className = "sr-only-input";
+              fileInp.accept = ".mp3,.wav,.ogg,.flac,.m4a";
+              fileInp.addEventListener("change", async (ev) => {
+                const f = ev.target.files?.[0];
+                if (!f) return;
+                try {
+                  const out = await uploadFile(f, "audio");
+                  item.audio_path = out.path;
+                  item.audio_name = out.filename;
+                  renderBulkArchivesList();
+                } catch (err) {
+                  showToast(err.message || "Audio upload failed.", "error");
+                }
+                ev.target.value = "";
+              });
+              const addABtn = document.createElement("button");
+              addABtn.type = "button";
+              addABtn.className = "compact ghost";
+              addABtn.textContent = "+ Audio";
+              addABtn.addEventListener("click", () => fileInp.click());
+              right.append(addABtn, fileInp);
+            }
+          }
 
           const size = document.createElement("span");
           size.className = "bulk-item-meta";
@@ -3227,9 +3350,158 @@
         return Object.keys(map).length > 0 ? map : null;
       }
 
-      for (const node of document.querySelectorAll('input[name="mode"], input[name="quality"], #encoder-select')) {
+      for (const node of document.querySelectorAll('input[name="mode"], input[name="quality"], input[name="caption_style"], #encoder-select')) {
         node.addEventListener("change", updatePresetSummary);
       }
+      for (const radio of document.querySelectorAll('input[name="bulk_mode"]')) {
+        radio.addEventListener("change", () => {
+          renderBulkArchivesList();
+          updatePresetSummary();
+        });
+      }
+
+      // Series profiles
+      function renderProfilesSelect(profiles) {
+        state.profiles = Array.isArray(profiles) ? profiles : [];
+        const sel = el("profile-select");
+        const prev = state.selectedProfileName;
+        sel.innerHTML = "";
+        const emptyOpt = document.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = "Series profile: None";
+        sel.appendChild(emptyOpt);
+        for (const p of state.profiles) {
+          const opt = document.createElement("option");
+          opt.value = p.name;
+          opt.textContent = p.name;
+          sel.appendChild(opt);
+        }
+        if (prev && state.profiles.some((p) => p.name === prev)) {
+          sel.value = prev;
+        } else {
+          state.selectedProfileName = "";
+          sel.value = "";
+        }
+        el("delete-profile-btn").hidden = !state.selectedProfileName;
+      }
+
+      async function loadProfiles() {
+        try {
+          const res = await fetch("/api/profiles");
+          if (!res.ok) return;
+          const data = await res.json();
+          renderProfilesSelect(data.profiles || []);
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      function applyProfile(profile) {
+        if (!profile) return;
+        el("profile-name-input").value = profile.name || "";
+        const modeR = document.querySelector(`input[name="mode"][value="${profile.mode || "recap"}"]`);
+        if (modeR) modeR.checked = true;
+        const qR = document.querySelector(`input[name="quality"][value="${profile.fast ? "fast" : "hq"}"]`);
+        if (qR) qR.checked = true;
+        const csR = document.querySelector(`input[name="caption_style"][value="${profile.caption_style || "outline"}"]`);
+        if (csR) csR.checked = true;
+        if (profile.encoder) el("encoder-select").value = profile.encoder;
+        el("opt-captions").checked = profile.captions !== false;
+        el("opt-karaoke").checked = profile.karaoke !== false;
+
+        if (profile.tts_provider) {
+          el("tts-provider").value = profile.tts_provider;
+          loadVoices(profile.tts_provider).then(() => {
+            if (profile.tts_voice) el("tts-voice").value = profile.tts_voice;
+          });
+        }
+        if (profile.tts_model) el("tts-model").value = profile.tts_model;
+
+        if (profile.bgm_path) {
+          state.uploadedBgmPath = profile.bgm_path;
+          el("bgm-label").textContent = profile.bgm_label || shortName(profile.bgm_path);
+          el("bgm-label").dataset.tone = "ok";
+          el("bgm-clear-btn").hidden = false;
+        } else {
+          state.uploadedBgmPath = null;
+          el("bgm-label").textContent = "Auto ambient bed";
+          el("bgm-label").dataset.tone = "";
+          el("bgm-clear-btn").hidden = true;
+        }
+
+        if (profile.output_dir) {
+          el("output-path").value = profile.output_dir;
+        }
+        if (profile.last_source) {
+          state.lastSource = profile.last_source;
+          syncRecentSourceChip();
+        }
+
+        pronRows.innerHTML = "";
+        const entries = Object.entries(profile.pronunciations || {});
+        if (entries.length > 0) {
+          for (const [k, v] of entries) addPronRow(k, v);
+        } else {
+          addPronRow();
+        }
+        updatePresetSummary();
+        updateElevenLabsEstimate();
+      }
+
+      el("profile-select").addEventListener("change", (e) => {
+        const name = e.target.value;
+        state.selectedProfileName = name;
+        el("delete-profile-btn").hidden = !name;
+        const found = state.profiles.find((p) => p.name === name);
+        if (found) applyProfile(found);
+      });
+
+      el("save-profile-btn").addEventListener("click", async () => {
+        const name = (el("profile-name-input").value || state.selectedProfileName || "").trim();
+        if (!name) {
+          el("profile-name-input").focus();
+          showToast("Enter a series profile name first.", "error");
+          return;
+        }
+        const shared = buildSharedOptions();
+        const payload = {
+          name,
+          ...shared,
+          bgm_label: state.uploadedBgmPath ? el("bgm-label").textContent : null,
+          output_dir: el("output-path").value.trim() || null,
+          last_source: state.lastSource || el("source-uri").value.trim() || null,
+        };
+        try {
+          const res = await fetch("/api/profiles", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || "Could not save profile.");
+          state.selectedProfileName = name;
+          renderProfilesSelect(data.profiles || []);
+          showToast(`Saved profile "${name}".`, "ok");
+        } catch (err) {
+          showToast(err.message || "Could not save profile.", "error");
+        }
+      });
+
+      el("delete-profile-btn").addEventListener("click", async () => {
+        const name = state.selectedProfileName;
+        if (!name) return;
+        try {
+          const res = await fetch(`/api/profiles/${encodeURIComponent(name)}`, { method: "DELETE" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || "Could not delete profile.");
+          state.selectedProfileName = "";
+          el("profile-name-input").value = "";
+          renderProfilesSelect(data.profiles || []);
+          showToast(`Deleted profile "${name}".`, "ok");
+        } catch (err) {
+          showToast(err.message || "Could not delete profile.", "error");
+        }
+      });
       el("tts-provider").addEventListener("change", (e) => {
         loadVoices(e.target.value);
         updateElevenLabsEstimate();
@@ -3599,6 +3871,7 @@
           fast: document.querySelector('input[name="quality"]:checked')?.value === "fast",
           encoder: el("encoder-select").value || "auto",
           captions: el("opt-captions").checked,
+          caption_style: document.querySelector('input[name="caption_style"]:checked')?.value || "outline",
           karaoke: el("opt-karaoke").checked,
           resume: el("opt-resume").checked,
           tts_provider: el("tts-provider").value || "edge",
@@ -3617,7 +3890,7 @@
         const shared = buildSharedOptions();
         const outVal = el("output-path").value.trim() || null;
 
-        // Case 1: Multiple uploaded archives staged for bulk queuing
+        // Case 1: Multiple uploaded archives staged (separate bulk queue OR single combined video)
         if (state.bulkArchives.length >= 2) {
           if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
             showToast(
@@ -3629,26 +3902,50 @@
             return;
           }
           const scriptPath = (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null;
-          const items = state.bulkArchives.map((arch) => ({
-            ...shared,
-            source: arch.path,
-            source_id: "archive",
-            label: arch.filename.replace(/\.(cbz|zip)$/i, ""),
-            script_path: scriptPath,
-          }));
+          const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
           state.isSubmitting = true;
           renderBtn.disabled = true;
           try {
-            const res = await fetch("/api/render/bulk", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ items, output_dir: outVal }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || `Failed to bulk queue (${res.status})`);
-            const count = (data.jobs || []).length;
+            let toastMsg = "";
+            if (bMode === "combined") {
+              const firstStem = state.bulkArchives[0].filename.replace(/\.(cbz|zip)$/i, "");
+              const res = await fetch("/api/render", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  ...shared,
+                  sources: state.bulkArchives.map((a) => a.path),
+                  source_id: "archive",
+                  output: outVal,
+                  label: `${firstStem} + ${state.bulkArchives.length - 1} more`,
+                  script_path: scriptPath,
+                  audio_path: state.uploadedAudioPath,
+                }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.detail || `Failed to queue combined video (${res.status})`);
+              toastMsg = `Queued combined video (${state.bulkArchives.length} chapters) — ready for more.`;
+            } else {
+              const items = state.bulkArchives.map((arch) => ({
+                ...shared,
+                source: arch.path,
+                source_id: "archive",
+                label: arch.filename.replace(/\.(cbz|zip)$/i, ""),
+                script_path: scriptPath,
+                audio_path: arch.audio_path || null,
+              }));
+              const res = await fetch("/api/render/bulk", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ items, output_dir: outVal }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.detail || `Failed to bulk queue (${res.status})`);
+              const count = (data.jobs || []).length;
+              toastMsg = `Queued ${count} chapters — ready for more.`;
+            }
             clearChapterComposer({ focusSource: false });
-            showToast(`Queued ${count} chapters — ready for more.`, "ok");
+            showToast(toastMsg, "ok");
             await refreshQueue();
           } catch (err) {
             showToast(err.message || "Could not queue chapters.", "error");
@@ -3742,6 +4039,7 @@
       syncByoState();
       syncRecentSourceChip();
       loadSources();
+      loadProfiles();
       loadVoices(el("tts-provider").value);
       refreshQueue();
     })();

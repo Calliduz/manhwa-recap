@@ -436,3 +436,58 @@ def test_load_sfx_variants_round_robin_and_fallback(tmp_path: Path):
     assert float(np.max(np.abs(seg1))) > 0.05
     assert float(np.max(np.abs(seg2))) > 0.05
     assert not np.allclose(seg1, seg2)
+
+
+def test_caption_renderer_outline_style_and_active_pop():
+    words = [
+        WordTiming(text="Blade", start=0.0, end=0.5),
+        WordTiming(text="drops!", start=0.5, end=1.0),
+    ]
+    chunks = chunk_captions(words)
+    renderer = CaptionRenderer(chunks, width=720, height=1280, style="outline", active_scale=1.10)
+    base = np.full((1280, 720, 3), 120, dtype=np.uint8)
+    out = renderer.stamp(base, 0.25, karaoke=True)
+
+    # Outline style renders legible text inside the 76%-86% safe zone
+    diff = np.abs(out.astype(np.int16) - base.astype(np.int16)).max(axis=2)
+    ys, xs = np.where(diff > 15)
+    assert ys.size > 0 and xs.size > 0
+    assert ys.min() >= int(0.76 * 1280) - 2
+    assert ys.max() <= int(0.86 * 1280) + 2
+    assert (xs.max() - xs.min() + 1) <= int(0.84 * 720) + 2
+
+    # No solid dark pill rectangle filling the bounding box corners
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    corner_diff = int(diff[y0, x0]) + int(diff[y0, x1]) + int(diff[y1, x0]) + int(diff[y1, x1])
+    assert corner_diff < 20
+
+
+def test_build_mood_reactive_bgm_procedural_and_custom_file(tmp_path: Path):
+    from manhwa_recap.audio import build_mood_reactive_bgm
+
+    sr = 44100
+    spans = [(0.0, 1.5, "calm"), (1.5, 3.0, "action"), (3.0, 4.0, "somber")]
+    proc = build_mood_reactive_bgm(None, duration_s=4.0, mood_spans=spans, sr=sr)
+    assert proc.dtype == np.float32
+    assert proc.shape == (2, 4 * sr)
+    assert np.isfinite(proc).all()
+    calm_seg = proc[:, int(0.4 * sr) : int(1.0 * sr)]
+    action_seg = proc[:, int(2.0 * sr) : int(2.6 * sr)]
+    assert float(np.max(np.abs(action_seg))) > 0.01
+    assert not np.allclose(calm_seg, action_seg)
+
+    # Custom BGM track gets higher energy on "action" than on "somber"
+    wav_path = tmp_path / "bgm.wav"
+    t = np.linspace(0.0, 1.0, sr, endpoint=False, dtype=np.float32)
+    tone = (0.3 * np.sin(2.0 * np.pi * 220.0 * t) * 32767.0).astype(np.int16)
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(np.column_stack([tone, tone]).ravel().tobytes())
+
+    reactive = build_mood_reactive_bgm(wav_path, duration_s=4.0, mood_spans=spans, sr=sr)
+    assert reactive.shape == (2, 4 * sr)
+    rms_action = float(np.sqrt(np.mean(reactive[:, int(2.0 * sr) : int(2.6 * sr)] ** 2)))
+    rms_somber = float(np.sqrt(np.mean(reactive[:, int(3.3 * sr) : int(3.8 * sr)] ** 2)))
+    assert rms_action > rms_somber * 1.25

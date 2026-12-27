@@ -11,6 +11,7 @@ import os
 from pathlib import Path, PurePosixPath
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -24,7 +25,15 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from manhwa_recap.config import CACHE_DIR, load_env_keys, mask_secret, save_env_keys
+from manhwa_recap.config import (
+    CACHE_DIR,
+    delete_series_profile,
+    load_env_keys,
+    load_series_profiles,
+    mask_secret,
+    save_env_keys,
+    save_series_profile,
+)
 from manhwa_recap.director import (
     _extract_json_text,
     build_readable_script,
@@ -64,7 +73,8 @@ _KEEPALIVE_INTERVAL_S = 15.0
 class RenderRequest(BaseModel):
     """JSON payload accepted by ``POST /api/render``."""
 
-    source: str
+    source: str = ""
+    sources: list[str] | None = None
     label: str | None = None
     source_id: str | None = None
     output: str | None = None
@@ -87,10 +97,31 @@ class RenderRequest(BaseModel):
     renderer: Literal["auto", "gl", "cpu"] = "auto"
     device: Literal["auto", "cuda", "directml", "cpu"] = "auto"
     captions: bool = True
+    caption_style: Literal["outline", "pill"] = "outline"
     karaoke: bool = True
     fast_inpaint: bool = False
     hq_seg: bool = False
     resume: bool = False
+
+
+class SeriesProfileRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/profiles``."""
+
+    name: str
+    pronunciations: dict[str, str] | None = None
+    bgm_path: str | None = None
+    bgm_label: str | None = None
+    tts_provider: Literal["edge", "elevenlabs", "fish", "kokoro"] = "edge"
+    tts_voice: str | None = None
+    tts_model: str | None = None
+    mode: Literal["recap", "cinematic"] = "recap"
+    fast: bool = False
+    encoder: Literal["auto", "qsv", "x264"] = "auto"
+    caption_style: Literal["outline", "pill"] = "outline"
+    captions: bool = True
+    karaoke: bool = True
+    output_dir: str | None = None
+    last_source: str | None = None
 
 
 class BulkRenderRequest(BaseModel):
@@ -596,7 +627,34 @@ def create_app() -> FastAPI:
         *,
         output_override: str | None = None,
     ) -> RenderConfig:
-        source = req.source.strip()
+        source_list = [s.strip() for s in (req.sources or []) if s and s.strip()]
+        source_id = req.source_id or None
+        resolved_output = output_override or req.output or None
+
+        if len(source_list) >= 2:
+            batch_dir = (_upload_root() / f"batch_{job_id}").resolve()
+            batch_dir.mkdir(parents=True, exist_ok=True)
+            for idx, src_item in enumerate(source_list, start=1):
+                src_p = Path(src_item).expanduser().resolve()
+                if not src_p.is_file():
+                    raise HTTPException(status_code=400, detail=f"Archive file not found: {src_item}")
+                safe_name = _SAFE_STEM_RE.sub("_", src_p.stem).strip("._-") or f"chapter_{idx}"
+                dest = batch_dir / f"{idx:03d}_{safe_name}{src_p.suffix.lower()}"
+                try:
+                    os.link(src_p, dest)
+                except OSError:
+                    shutil.copy2(src_p, dest)
+            source = str(batch_dir)
+            source_id = "archive"
+            if not resolved_output:
+                raw_lbl = (req.label or "").strip() or f"combined_{len(source_list)}ch_{job_id}"
+                safe_lbl = _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-") or f"combined_{job_id}"
+                resolved_output = str((_upload_root() / f"{safe_lbl}_9x16.mp4").resolve())
+        elif len(source_list) == 1:
+            source = source_list[0]
+        else:
+            source = (req.source or "").strip()
+
         if not source:
             raise HTTPException(status_code=400, detail="Source path or URI is required.")
 
@@ -614,8 +672,8 @@ def create_app() -> FastAPI:
 
         return RenderConfig(
             source=source,
-            source_id=req.source_id or None,
-            output=output_override or req.output or None,
+            source_id=source_id,
+            output=resolved_output,
             work_dir=req.work_dir or None,
             mode=req.mode,
             fast=req.fast,
@@ -634,6 +692,7 @@ def create_app() -> FastAPI:
             renderer=req.renderer,
             device=req.device,
             captions=req.captions,
+            caption_style=req.caption_style,
             karaoke=req.karaoke,
             fast_inpaint=req.fast_inpaint,
             hq_seg=req.hq_seg,
@@ -733,6 +792,33 @@ def create_app() -> FastAPI:
         if updates:
             save_env_keys(updates, None)
         return _masked_settings_payload()
+
+    @app.get("/api/profiles")
+    def get_profiles() -> dict[str, Any]:
+        profiles = load_series_profiles(None)
+        return {"profiles": list(profiles.values())}
+
+    @app.post("/api/profiles")
+    def upsert_profile(req: SeriesProfileRequest) -> dict[str, Any]:
+        name = req.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Profile name is required.")
+        payload = req.model_dump()
+        payload["name"] = name
+        payload["pronunciations"] = _clean_pronunciations(req.pronunciations) or {}
+        profiles = save_series_profile(name, payload, None)
+        return {"profile": profiles[name], "profiles": list(profiles.values())}
+
+    @app.delete("/api/profiles/{name}")
+    def remove_profile(name: str) -> dict[str, Any]:
+        cleaned = unquote(name).strip()
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="Profile name is required.")
+        try:
+            profiles = delete_series_profile(cleaned, None)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Profile not found: {cleaned}") from exc
+        return {"deleted": cleaned, "profiles": list(profiles.values())}
 
     @app.post("/api/upload")
     async def upload_file(

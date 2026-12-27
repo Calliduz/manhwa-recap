@@ -24,6 +24,16 @@ _TRANSITION_SFX: frozenset[str] = frozenset({"whoosh"})
 _SUPPORTED_SFX: frozenset[str] = frozenset(_SFX_GAIN_BY_CUE.keys())
 _SFX_AUDIO_EXTS: frozenset[str] = frozenset({".wav", ".mp3", ".ogg", ".flac", ".m4a"})
 
+_MOOD_ENERGY: dict[str, float] = {
+    "action": 1.14,
+    "reveal": 1.08,
+    "vow": 1.02,
+    "tense": 1.00,
+    "title": 1.00,
+    "calm": 0.84,
+    "somber": 0.78,
+}
+
 _MOOD_CHORDS: dict[str, tuple[float, ...]] = {
     "tense": (55.0, 82.41, 103.83, 130.81),     # A1 minor-tension drone
     "action": (65.41, 98.0, 130.81, 155.56),    # C2 driving dark fifths
@@ -315,6 +325,120 @@ def load_and_loop_bgm(
 
     decoded = _decode_audio_stereo(Path(bgm_path), sr)
     return _loop_with_crossfade(decoded, target_samples, sr)
+
+
+def _normalize_mood_spans(
+    mood_spans: list[tuple[float, float, str]] | None,
+    duration_s: float,
+    default_mood: str,
+) -> list[tuple[float, float, str]]:
+    dur = max(0.0, float(duration_s))
+    if dur <= 0.0:
+        return []
+    fallback = default_mood.strip().lower() or "tense"
+    if not mood_spans:
+        return [(0.0, dur, fallback)]
+
+    cleaned: list[tuple[float, float, str]] = []
+    for raw_s, raw_e, raw_mood in sorted(mood_spans, key=lambda x: float(x[0])):
+        s = max(0.0, min(dur, float(raw_s)))
+        e = max(s, min(dur, float(raw_e)))
+        if e - s <= 1e-4:
+            continue
+        m = str(raw_mood).strip().lower() or fallback
+        if cleaned and cleaned[-1][2] == m and s <= cleaned[-1][1] + 0.05:
+            cleaned[-1] = (cleaned[-1][0], max(cleaned[-1][1], e), m)
+        else:
+            if cleaned and s > cleaned[-1][1] + 1e-4:
+                cleaned[-1] = (cleaned[-1][0], s, cleaned[-1][2])
+            cleaned.append((s, e, m))
+
+    if not cleaned:
+        return [(0.0, dur, fallback)]
+    if cleaned[0][0] > 0.0:
+        cleaned[0] = (0.0, cleaned[0][1], cleaned[0][2])
+    if cleaned[-1][1] < dur:
+        cleaned[-1] = (cleaned[-1][0], dur, cleaned[-1][2])
+    return cleaned
+
+
+def build_mood_reactive_bgm(
+    bgm_path: Path | None,
+    duration_s: float,
+    mood_spans: list[tuple[float, float, str]] | None = None,
+    default_mood: str = "tense",
+    sr: int = 44100,
+) -> np.ndarray:
+    """Build a BGM track that dynamically shifts mood beds or energy across beat spans."""
+    target_samples = max(0, int(round(duration_s * sr)))
+    if target_samples == 0:
+        return np.zeros((2, 0), dtype=np.float32)
+
+    spans = _normalize_mood_spans(mood_spans, duration_s, default_mood)
+    if not spans:
+        return load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr)
+
+    if bgm_path is not None:
+        base = load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr)
+        if len(spans) == 1:
+            return base
+        gains = np.ones(target_samples, dtype=np.float32)
+        for s_s, e_s, mood in spans:
+            i0 = max(0, min(target_samples, int(round(s_s * sr))))
+            i1 = max(i0, min(target_samples, int(round(e_s * sr))))
+            gains[i0:i1] = _MOOD_ENERGY.get(mood, 1.0)
+        # Smooth energy transitions over ~0.6s using a moving average window.
+        win = max(1, min(target_samples, int(round(0.6 * sr))))
+        if win > 1:
+            # Fast prefix-sum moving average with edge padding.
+            pad_l = win // 2
+            pad_r = win - 1 - pad_l
+            padded = np.pad(gains.astype(np.float64), (pad_l, pad_r), mode="edge")
+            csum = np.concatenate(([0.0], np.cumsum(padded)))
+            gains = ((csum[win:] - csum[:-win]) / float(win)).astype(np.float32)
+        return np.clip(base * gains[np.newaxis, :], -0.95, 0.95).astype(np.float32)
+
+    unique_moods = {m for _, _, m in spans}
+    if len(unique_moods) == 1:
+        return _synthesize_procedural_bgm(duration_s, spans[0][2], sr)
+
+    # Synthesize each distinct mood bed once and blend across span boundaries with raised-cosine ramps.
+    beds: dict[str, np.ndarray] = {
+        m: _synthesize_procedural_bgm(duration_s, m, sr)
+        for m in unique_moods
+    }
+    weights: dict[str, np.ndarray] = {
+        m: np.zeros(target_samples, dtype=np.float32)
+        for m in unique_moods
+    }
+    xfade_half = max(1, int(round(0.4 * sr)))
+    for s_s, e_s, mood in spans:
+        i0 = max(0, min(target_samples, int(round(s_s * sr))))
+        i1 = max(i0, min(target_samples, int(round(e_s * sr))))
+        weights[mood][i0:i1] = 1.0
+
+    # Smooth hard step masks with a ~0.8s raised-cosine-like window and normalize equal-power.
+    win = max(1, min(target_samples, xfade_half * 2))
+    out = np.zeros((2, target_samples), dtype=np.float32)
+    weight_sq_sum = np.zeros(target_samples, dtype=np.float32)
+    smoothed_weights: dict[str, np.ndarray] = {}
+    for m, w in weights.items():
+        if win > 1:
+            pad_l = win // 2
+            pad_r = win - 1 - pad_l
+            padded = np.pad(w.astype(np.float64), (pad_l, pad_r), mode="edge")
+            csum = np.concatenate(([0.0], np.cumsum(padded)))
+            sm = np.clip((csum[win:] - csum[:-win]) / float(win), 0.0, 1.0).astype(np.float32)
+        else:
+            sm = w
+        sm_ep = np.sin(0.5 * np.pi * sm).astype(np.float32)
+        smoothed_weights[m] = sm_ep
+        weight_sq_sum += sm_ep * sm_ep
+
+    norm = np.sqrt(np.maximum(weight_sq_sum, 1e-6))
+    for m, sm_ep in smoothed_weights.items():
+        out += beds[m] * (sm_ep / norm)[np.newaxis, :]
+    return _apply_fades(out, int(0.08 * sr), int(0.25 * sr))
 
 
 def _to_stereo_float32(audio: np.ndarray) -> np.ndarray:

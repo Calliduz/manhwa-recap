@@ -31,6 +31,7 @@ VfxName = Literal[
 ]
 SfxCue = Literal["impact", "whoosh", "slash"]
 RenderMode = Literal["recap", "cinematic"]
+CaptionStyle = Literal["outline", "pill"]
 
 
 def _drop_removed_sfx(value: Any) -> Any:
@@ -180,6 +181,7 @@ class RenderConfig(BaseModel):
     renderer: Literal["auto", "gl", "cpu"] = "auto"
     device: Literal["auto", "cuda", "directml", "cpu"] = "auto"
     captions: bool = True
+    caption_style: CaptionStyle = "outline"
     karaoke: bool = True
     fast_inpaint: bool = False
     hq_seg: bool = False
