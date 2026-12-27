@@ -69,6 +69,28 @@ def _tokenize_text(text: str) -> list[str]:
     return tokens
 
 
+def _decode_audio_16k_mono(audio_path: Path):
+    """Decode audio to 16 kHz mono float32 via PyAV (avoids faster-whisper's removed metadata_errors arg on PyAV 19+)."""
+    import av
+    import numpy as np
+
+    container = av.open(str(audio_path), mode="r")
+    try:
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+        chunks: list[np.ndarray] = []
+        for frame in container.decode(audio=0):
+            for rf in resampler.resample(frame):
+                chunks.append(rf.to_ndarray().reshape(-1))
+        for rf in resampler.resample(None):
+            chunks.append(rf.to_ndarray().reshape(-1))
+    finally:
+        container.close()
+
+    if not chunks:
+        return np.zeros((0,), dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32, copy=False)
+
+
 def _transcribe_with_faster_whisper(audio_path: Path, model_size: str) -> list[WordTiming]:
     try:
         from faster_whisper import WhisperModel
@@ -78,8 +100,9 @@ def _transcribe_with_faster_whisper(audio_path: Path, model_size: str) -> list[W
             'Install it with: pip install "manhwa-recap[align]"'
         ) from exc
 
+    audio_16k = _decode_audio_16k_mono(audio_path)
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
-    segments, _info = model.transcribe(str(audio_path), word_timestamps=True)
+    segments, _info = model.transcribe(audio_16k, word_timestamps=True)
     words: list[WordTiming] = []
     for seg in segments:
         for w in getattr(seg, "words", None) or []:
