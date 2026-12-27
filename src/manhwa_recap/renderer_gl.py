@@ -1,0 +1,405 @@
+"""Headless ModernGL 3.3 shader renderer with automatic OpenCV CPU fallback."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import numpy as np
+
+from manhwa_recap.framing import (
+    HAIRLINE_RGB,
+    classify_framing,
+    compute_frame_placement,
+)
+from manhwa_recap.renderer_cpu import (
+    CPURenderer,
+    _ensure_gray_uint8,
+    _ensure_rgb_uint8,
+    _ensure_rgba_uint8,
+)
+from manhwa_recap.vfx import ImpactCooldown, apply_vfx
+
+logger = logging.getLogger(__name__)
+
+_VERT_SHADER = """
+#version 330
+in vec2 in_pos;
+void main() {
+    gl_Position = vec4(in_pos, 0.0, 1.0);
+}
+"""
+
+_FRAG_RECAP = """
+#version 330
+uniform sampler2D u_panel;
+uniform vec2 u_out_size;
+uniform vec2 u_img_size;
+uniform float u_scale;
+uniform vec2 u_src_center;
+uniform vec2 u_out_center;
+uniform vec3 u_bg_color;
+uniform vec3 u_hairline_color;
+uniform int u_draw_hairline;
+uniform float u_vignette;
+
+out vec4 f_color;
+
+void main() {
+    // fbo.read() returns gl_FragCoord.y=0.5 as row 0; upload puts row 0 at v=0.
+    vec2 px = gl_FragCoord.xy;
+    vec2 scaled = u_img_size * u_scale;
+    vec2 uv = (px - u_out_center) / scaled + u_src_center;
+
+    bool inside = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
+    vec3 col = inside ? texture(u_panel, uv).rgb : u_bg_color;
+
+    vec2 n = (px / u_out_size) * 2.0 - 1.0;
+    float r2 = dot(n, n);
+    float vign = clamp(1.0 - u_vignette * clamp((r2 - 0.35) / 1.65, 0.0, 1.0), 0.55, 1.0);
+    col *= vign;
+
+    if (u_draw_hairline == 1) {
+        vec2 rect_half = scaled * 0.5;
+        vec2 rect_center = u_out_center + (vec2(0.5) - u_src_center) * scaled;
+        vec2 bmin = rect_center - rect_half;
+        vec2 bmax = rect_center + rect_half;
+        bool in_outer = (px.x >= bmin.x - 1.0 && px.x <= bmax.x + 1.0 && px.y >= bmin.y - 1.0 && px.y <= bmax.y + 1.0);
+        if (!inside && in_outer) {
+            col = u_hairline_color;
+        }
+    }
+
+    f_color = vec4(col, 1.0);
+}
+"""
+
+_FRAG_CINEMATIC = """
+#version 330
+uniform sampler2D u_panel;
+uniform sampler2D u_bg;
+uniform sampler2D u_depth;
+uniform sampler2D u_fg;
+uniform sampler2D u_bubble_mask;
+
+uniform vec2 u_out_size;
+uniform vec2 u_img_size;
+uniform float u_scale;
+uniform vec2 u_src_center;
+uniform vec2 u_out_center;
+uniform vec3 u_bg_color;
+uniform vec3 u_hairline_color;
+uniform int u_draw_hairline;
+uniform float u_vignette;
+uniform vec2 u_parallax_norm;
+uniform float u_global_t;
+
+uniform int u_has_depth;
+uniform int u_has_fg;
+uniform int u_has_bubble;
+
+out vec4 f_color;
+
+void main() {
+    // fbo.read() returns gl_FragCoord.y=0.5 as row 0; upload puts row 0 at v=0.
+    vec2 px = gl_FragCoord.xy;
+    vec2 scaled = u_img_size * u_scale;
+    vec2 base_uv = (px - u_out_center) / scaled + u_src_center;
+    bool inside = (base_uv.x >= 0.0 && base_uv.x <= 1.0 && base_uv.y >= 0.0 && base_uv.y <= 1.0);
+
+    vec3 col = u_bg_color;
+    if (inside) {
+        if (u_has_depth == 1) {
+            // 4-tap iterative depth parallax occlusion
+            vec2 uv = base_uv;
+            for (int i = 0; i < 4; i++) {
+                float d = texture(u_depth, clamp(uv, 0.0, 1.0)).r - 0.5;
+                uv = base_uv - u_parallax_norm * d;
+            }
+            col = texture(u_bg, clamp(uv, 0.0, 1.0)).rgb;
+        } else {
+            col = texture(u_bg, base_uv).rgb;
+        }
+
+        if (u_has_fg == 1) {
+            float breath = 1.0 + 0.006 * sin(6.2831853 * 0.35 * u_global_t);
+            vec2 fg_uv = (base_uv - 0.5) / breath + 0.5 - u_parallax_norm * 1.4;
+            fg_uv.x += 0.0022 * sin(fg_uv.y * 26.0 + u_global_t * 2.6);
+            if (fg_uv.x >= 0.0 && fg_uv.x <= 1.0 && fg_uv.y >= 0.0 && fg_uv.y <= 1.0) {
+                vec4 fg = texture(u_fg, fg_uv);
+                col = mix(col, fg.rgb, fg.a);
+            }
+        }
+    }
+
+    vec2 n = (px / u_out_size) * 2.0 - 1.0;
+    float r2 = dot(n, n);
+    float vign = clamp(1.0 - u_vignette * clamp((r2 - 0.35) / 1.65, 0.0, 1.0), 0.55, 1.0);
+    col *= vign;
+
+    // Flat speech-bubble protector: unwarped 2D overlay of original panel pixels.
+    if (inside && u_has_bubble == 1) {
+        float bm = texture(u_bubble_mask, base_uv).r;
+        if (bm > 0.001) {
+            vec3 orig = texture(u_panel, base_uv).rgb;
+            col = mix(col, orig, bm);
+        }
+    }
+
+    if (u_draw_hairline == 1) {
+        vec2 rect_half = scaled * 0.5;
+        vec2 rect_center = u_out_center + (vec2(0.5) - u_src_center) * scaled;
+        vec2 bmin = rect_center - rect_half;
+        vec2 bmax = rect_center + rect_half;
+        bool in_outer = (px.x >= bmin.x - 1.0 && px.x <= bmax.x + 1.0 && px.y >= bmin.y - 1.0 && px.y <= bmax.y + 1.0);
+        if (!inside && in_outer) {
+            col = u_hairline_color;
+        }
+    }
+
+    f_color = vec4(col, 1.0);
+}
+"""
+
+
+def _try_init_moderngl(width: int, height: int) -> Any | None:
+    """Attempt to initialize a headless ModernGL standalone OpenGL context."""
+    _ = (width, height)
+    try:
+        import moderngl  # type: ignore[import-untyped]
+    except Exception as exc:
+        logger.debug("ModernGL import unavailable: %s", exc)
+        return None
+
+    for kwargs in ({"require": 330}, {}):
+        try:
+            ctx = moderngl.create_standalone_context(**kwargs)
+            return ctx
+        except Exception as exc:
+            logger.debug("ModernGL context init failed with %s: %s", kwargs, exc)
+    return None
+
+
+class GLRenderer:
+    """Headless ModernGL renderer supporting fast recap and 2.5D cinematic shaders."""
+
+    backend_name: str = "gl"
+
+    def __init__(self, width: int, height: int, mode: str, ctx: Any) -> None:
+        if width <= 0 or height <= 0:
+            raise ValueError(f"Output dimensions must be positive, got ({width}, {height})")
+        if mode not in ("recap", "cinematic"):
+            raise ValueError(f"Unsupported render mode: {mode!r}")
+
+        self.width = int(width)
+        self.height = int(height)
+        self.mode = mode
+        self._ctx = ctx
+        self._closed = False
+
+        verts = np.array([-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0], dtype=np.float32)
+        self._vbo = ctx.buffer(verts.tobytes())
+        frag_src = _FRAG_CINEMATIC if mode == "cinematic" else _FRAG_RECAP
+        self._prog = ctx.program(vertex_shader=_VERT_SHADER, fragment_shader=frag_src)
+        self._vao = ctx.simple_vertex_array(self._prog, self._vbo, "in_pos")
+        self._fbo_tex = ctx.texture((self.width, self.height), components=3)
+        self._fbo = ctx.framebuffer(color_attachments=[self._fbo_tex])
+
+        # 1x1 dummy textures bound to unused samplers in cinematic mode.
+        self._dummy_rgba = self._make_texture(np.zeros((1, 1, 4), dtype=np.uint8), components=4)
+        self._dummy_gray = self._make_texture(np.zeros((1, 1), dtype=np.uint8), components=1)
+
+    def _make_texture(self, arr: np.ndarray, components: int) -> Any:
+        h, w = arr.shape[:2]
+        tex = self._ctx.texture(
+            (w, h),
+            components=components,
+            data=np.ascontiguousarray(arr).tobytes(),
+            alignment=1,
+        )
+        tex.filter = (self._ctx.LINEAR, self._ctx.LINEAR)
+        tex.repeat_x = False
+        tex.repeat_y = False
+        return tex
+
+    def render_panel_frame(
+        self,
+        panel_img: np.ndarray,
+        framing: str | None = None,
+        camera: str = "gentle_in",
+        u: float = 0.0,
+        local_t: float = 0.0,
+        global_t: float = 0.0,
+        dur_s: float = 0.0,
+        vfx: str = "none",
+        depth_map: np.ndarray | None = None,
+        fg_rgba: np.ndarray | None = None,
+        bg_inpaint: np.ndarray | None = None,
+        bubble_mask: np.ndarray | None = None,
+        impact_guard: ImpactCooldown | None = None,
+        is_card: bool = False,
+        input_is_bgr: bool = False,
+        subject_x: float = 0.5,
+        subject_y: float = 0.45,
+    ) -> np.ndarray:
+        """Render one RGB24 ``(height, width, 3)`` uint8 frame via ModernGL."""
+        if self._closed:
+            raise RuntimeError("GLRenderer is closed")
+
+        panel_rgb = _ensure_rgb_uint8(panel_img, input_is_bgr=input_is_bgr)
+        img_h, img_w = panel_rgb.shape[:2]
+
+        kind = classify_framing(img_w, img_h, is_card=is_card) if framing is None else framing
+        placement = compute_frame_placement(
+            img_w=img_w,
+            img_h=img_h,
+            out_w=self.width,
+            out_h=self.height,
+            framing=kind,  # type: ignore[arg-type]
+            camera=camera,
+            u=u,
+            dur_s=dur_s,
+            img_rgb=panel_rgb if kind == "card" else None,
+            subject_x=subject_x,
+            subject_y=subject_y,
+        )
+
+        ephemeral: list[Any] = []
+        try:
+            panel_tex = self._make_texture(panel_rgb, components=3)
+            ephemeral.append(panel_tex)
+            panel_tex.use(location=0)
+
+            prog = self._prog
+            prog["u_panel"].value = 0
+            prog["u_out_size"].value = (float(self.width), float(self.height))
+            prog["u_img_size"].value = (float(img_w), float(img_h))
+            prog["u_scale"].value = float(placement.scale)
+            prog["u_src_center"].value = (float(placement.src_cx_norm), float(placement.src_cy_norm))
+            prog["u_out_center"].value = (float(placement.out_cx), float(placement.out_cy))
+            prog["u_bg_color"].value = tuple(c / 255.0 for c in placement.bg_rgb)
+            prog["u_hairline_color"].value = tuple(c / 255.0 for c in HAIRLINE_RGB)
+            prog["u_draw_hairline"].value = 1 if placement.draw_hairline else 0
+            prog["u_vignette"].value = 0.14 if self.mode == "recap" else 0.22
+
+            if self.mode == "cinematic":
+                if bg_inpaint is not None:
+                    bg_tex = self._make_texture(_ensure_rgb_uint8(bg_inpaint, input_is_bgr=input_is_bgr), components=3)
+                    ephemeral.append(bg_tex)
+                else:
+                    bg_tex = panel_tex
+                bg_tex.use(location=1)
+                prog["u_bg"].value = 1
+
+                if depth_map is not None:
+                    d_tex = self._make_texture(_ensure_gray_uint8(depth_map), components=1)
+                    ephemeral.append(d_tex)
+                    d_tex.use(location=2)
+                    prog["u_has_depth"].value = 1
+                else:
+                    self._dummy_gray.use(location=2)
+                    prog["u_has_depth"].value = 0
+                prog["u_depth"].value = 2
+
+                if fg_rgba is not None:
+                    fg_tex = self._make_texture(_ensure_rgba_uint8(fg_rgba, input_is_bgr=input_is_bgr), components=4)
+                    ephemeral.append(fg_tex)
+                    fg_tex.use(location=3)
+                    prog["u_has_fg"].value = 1
+                else:
+                    self._dummy_rgba.use(location=3)
+                    prog["u_has_fg"].value = 0
+                prog["u_fg"].value = 3
+
+                if bubble_mask is not None:
+                    bm_tex = self._make_texture(_ensure_gray_uint8(bubble_mask), components=1)
+                    ephemeral.append(bm_tex)
+                    bm_tex.use(location=4)
+                    prog["u_has_bubble"].value = 1
+                else:
+                    self._dummy_gray.use(location=4)
+                    prog["u_has_bubble"].value = 0
+                prog["u_bubble_mask"].value = 4
+
+                px_norm = placement.parallax_px[0] / max(img_w * placement.scale, 1.0)
+                py_norm = placement.parallax_px[1] / max(img_h * placement.scale, 1.0)
+                prog["u_parallax_norm"].value = (float(px_norm), float(py_norm))
+                prog["u_global_t"].value = float(global_t)
+
+            self._fbo.use()
+            self._ctx.viewport = (0, 0, self.width, self.height)
+            self._vao.render(mode=self._ctx.TRIANGLE_STRIP)
+
+            raw = self._fbo.read(components=3, alignment=1)
+            out = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 3)).copy()
+        finally:
+            for tex in ephemeral:
+                try:
+                    tex.release()
+                except Exception:
+                    pass
+
+        if self.mode == "cinematic" and vfx and vfx != "none":
+            out = apply_vfx(out, vfx, local_t=local_t, global_t=global_t, u=u, impact_guard=impact_guard)
+
+        return np.ascontiguousarray(out)
+
+    def close(self) -> None:
+        """Release all OpenGL resources owned by this renderer."""
+        if self._closed:
+            return
+        self._closed = True
+        for obj in (
+            self._dummy_rgba,
+            self._dummy_gray,
+            self._fbo,
+            self._fbo_tex,
+            self._vao,
+            self._prog,
+            self._vbo,
+            self._ctx,
+        ):
+            try:
+                obj.release()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "GLRenderer":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def create_renderer(
+    width: int,
+    height: int,
+    mode: str = "recap",
+    backend: str = "auto",
+) -> GLRenderer | CPURenderer:
+    """Create a ModernGL renderer, falling back transparently to CPU when ``backend='auto'``."""
+    if backend not in ("auto", "gl", "cpu"):
+        raise ValueError(f"Unsupported backend: {backend!r}")
+    if mode not in ("recap", "cinematic"):
+        raise ValueError(f"Unsupported render mode: {mode!r}")
+
+    if backend == "cpu":
+        return CPURenderer(width, height, mode=mode)
+
+    ctx = _try_init_moderngl(width, height)
+    if ctx is None:
+        if backend == "gl":
+            raise RuntimeError("ModernGL renderer could not initialize a headless OpenGL context")
+        return CPURenderer(width, height, mode=mode)
+
+    try:
+        return GLRenderer(width, height, mode=mode, ctx=ctx)
+    except Exception as exc:
+        try:
+            ctx.release()
+        except Exception:
+            pass
+        if backend == "gl":
+            raise RuntimeError(f"ModernGL renderer initialization failed: {exc}") from exc
+        logger.warning("Falling back to CPU renderer after ModernGL error: %s", exc)
+        return CPURenderer(width, height, mode=mode)
