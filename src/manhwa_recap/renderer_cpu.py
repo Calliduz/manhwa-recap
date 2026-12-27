@@ -47,7 +47,16 @@ def _ensure_rgba_uint8(img: np.ndarray, input_is_bgr: bool) -> np.ndarray:
 def _ensure_gray_uint8(img: np.ndarray) -> np.ndarray:
     arr = np.asarray(img)
     if arr.ndim == 3:
-        arr = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+        if arr.shape[2] == 1:
+            arr = arr[..., 0]
+        elif arr.shape[2] == 3:
+            arr = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+        elif arr.shape[2] == 4:
+            arr = cv2.cvtColor(arr, cv2.COLOR_BGRA2GRAY)
+        else:
+            raise ValueError(f"Expected grayscale or 1/3/4-channel image, got shape {arr.shape}")
+    elif arr.ndim != 2:
+        raise ValueError(f"Expected 2D or 3D image, got shape {arr.shape}")
     if arr.dtype != np.uint8:
         arr = np.clip(arr, 0, 255).astype(np.uint8)
     return np.ascontiguousarray(arr)
@@ -197,18 +206,23 @@ class CPURenderer:
         base_u, base_v = self._compute_base_uv(img_w, img_h, placement)
         inside_rect = (base_u >= 0.0) & (base_u <= 1.0) & (base_v >= 0.0) & (base_v <= 1.0)
 
+        bg_src = (
+            _ensure_rgb_uint8(bg_inpaint, input_is_bgr=input_is_bgr)
+            if self.mode == "cinematic" and bg_inpaint is not None
+            else panel_rgb
+        )
         if self.mode == "cinematic" and depth_map is not None:
             depth_u8 = _ensure_gray_uint8(depth_map)
-            bg_src = _ensure_rgb_uint8(bg_inpaint, input_is_bgr=input_is_bgr) if bg_inpaint is not None else panel_rgb
             px_norm = placement.parallax_px[0] / max(img_w * placement.scale, 1.0)
             py_norm = placement.parallax_px[1] / max(img_h * placement.scale, 1.0)
             wu, wv = self._parallax_4tap_uv(depth_u8, base_u, base_v, px_norm, py_norm)
-            out = self._sample_rgb(bg_src, wu, wv, placement.bg_rgb)
+            # Clamp parallax UVs like GLRenderer so full-bleed edges never show a dark seam.
+            out = self._sample_rgb(bg_src, np.clip(wu, 0.0, 1.0), np.clip(wv, 0.0, 1.0), placement.bg_rgb)
             # Keep outside of rigid panel rect clean solid bg_rgb (never bleed edge parallax).
             if not np.all(inside_rect):
                 out[~inside_rect] = placement.bg_rgb
         else:
-            out = self._sample_rgb(panel_rgb, base_u, base_v, placement.bg_rgb)
+            out = self._sample_rgb(bg_src, base_u, base_v, placement.bg_rgb)
 
         # Cinematic FG cutout breathing + localized edge wind-wave.
         if self.mode == "cinematic" and fg_rgba is not None:

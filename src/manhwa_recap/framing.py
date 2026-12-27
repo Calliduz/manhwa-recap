@@ -370,11 +370,14 @@ def compute_frame_placement(
 
     # Cap zoom so the panel stays cleanly framed inside the deep-ink letterbox with visible border.
     scale = min(fit_scale * zoom, (out_w - 2) / img_w, (out_h - 2) / img_h)
+    scaled_w = img_w * scale
+    # Bound horizontal drift so the 1px hairline border never clips off-screen.
+    max_drift = min(0.0075, max(0.0, (out_w - scaled_w) * 0.5 - 1.0) / max(scaled_w, 1.0))
     src_cx_norm = 0.5
     if camera == "drift_left":
-        src_cx_norm = 0.5 + 0.015 * (0.5 - t_smooth)
+        src_cx_norm = 0.5 + max_drift * (1.0 - 2.0 * t_smooth)
     elif camera == "drift_right":
-        src_cx_norm = 0.5 + 0.015 * (t_smooth - 0.5)
+        src_cx_norm = 0.5 + max_drift * (2.0 * t_smooth - 1.0)
 
     return FramePlacement(
         framing="short_wide",

@@ -296,3 +296,56 @@ def test_moderngl_short_wide_odd_width_and_cpu_parity():
         assert np.all(np.abs(out_gl[10, 90].astype(np.int16) - out_cpu[10, 90].astype(np.int16)) <= 1)
         assert np.all(out_gl[10, 90] <= np.array(DEEP_INK_RGB, dtype=np.uint8))
         assert float(np.abs(out_gl.astype(np.int16) - out_cpu.astype(np.int16)).mean()) < 4.0
+
+
+def test_cpu_cinematic_parallax_clamps_edges_without_seam():
+    # Uniform bright art + high foreground depth at borders under drift_right must stay bright at edges.
+    panel = np.full((320, 180, 3), (180, 190, 200), dtype=np.uint8)
+    depth = np.full((320, 180), 255, dtype=np.uint8)
+    with create_renderer(180, 320, mode="cinematic", backend="cpu") as r:
+        out = r.render_panel_frame(
+            panel,
+            framing="tall_pan",
+            camera="drift_right",
+            u=1.0,
+            depth_map=depth,
+        )
+    # Left/right edge columns must contain clamped bright art, never a #09090d seam.
+    assert out[160, 0, 0] > 120
+    assert out[160, 179, 0] > 120
+
+
+def test_cpu_cinematic_uses_bg_inpaint_without_depth_and_handles_hw1_masks():
+    panel = np.full((320, 180, 3), (40, 60, 200), dtype=np.uint8)
+    bg = np.full((320, 180, 3), (220, 40, 40), dtype=np.uint8)
+    # (H, W, 1) bubble mask verifies single-channel 3D mask squeezing without cv2.error.
+    bmask = np.zeros((320, 180, 1), dtype=np.uint8)
+    bmask[100:160, 60:120, 0] = 255
+
+    with create_renderer(180, 320, mode="cinematic", backend="cpu") as r:
+        out = r.render_panel_frame(
+            panel,
+            framing="tall_pan",
+            camera="gentle_in",
+            u=0.0,
+            depth_map=None,
+            bg_inpaint=bg,
+            bubble_mask=bmask,
+        )
+    # Outside bubble uses bg_inpaint (red), inside bubble preserves original panel (blue).
+    assert out[40, 90, 0] > 160 and out[40, 90, 2] < 80
+    assert out[130, 90, 2] > 140 and out[130, 90, 0] < 80
+
+
+def test_short_wide_drift_keeps_hairline_border_visible():
+    panel = np.full((240, 400, 3), (200, 180, 160), dtype=np.uint8)
+    with create_renderer(360, 640, mode="recap", backend="cpu") as r:
+        for cam in ("drift_left", "drift_right"):
+            for u in (0.0, 1.0):
+                out = r.render_panel_frame(panel, framing="short_wide", camera=cam, u=u)
+                row = out[320, :, :]
+                # Hairline pixels must remain visible on both left and right halves.
+                left_half = np.all(row[:40, :] == np.array(HAIRLINE_RGB, dtype=np.uint8), axis=1)
+                right_half = np.all(row[-40:, :] == np.array(HAIRLINE_RGB, dtype=np.uint8), axis=1)
+                assert np.any(left_half), f"Missing left hairline for {cam} u={u}"
+                assert np.any(right_half), f"Missing right hairline for {cam} u={u}"
