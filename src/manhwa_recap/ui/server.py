@@ -56,8 +56,10 @@ from manhwa_recap.tts import (
 )
 from manhwa_recap.ui.launcher import (
     ensure_studio_icon,
+    is_frozen,
     is_studio_running,
     open_studio_window,
+    static_dir,
 )
 from pydantic import ValidationError
 
@@ -80,7 +82,7 @@ MAX_UPLOAD_BYTES: int = 512 * 1024 * 1024  # 512 MB
 _ENV_KEY_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
-_STATIC_DIR: Path = Path(__file__).resolve().parent / "static"
+_STATIC_DIR: Path = static_dir()
 _STATIC_INDEX: Path = _STATIC_DIR / "index.html"
 _STATIC_CSS: Path = _STATIC_DIR / "studio.css"
 _STATIC_JS: Path = _STATIC_DIR / "studio.js"
@@ -584,22 +586,24 @@ def _clean_upload_stem(stem: str) -> str:
     return _SAFE_STEM_RE.sub("_", cleaned).strip("._-") or "chapter"
 
 
+def run_folder_picker_dialog(title: str = "Select Folder", initial_dir: str = "") -> str | None:
+    """Display the native OS folder chooser dialog in the current process."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    kwargs: dict[str, str] = {"title": title or "Select Folder"}
+    if initial_dir:
+        kwargs["initialdir"] = initial_dir
+    chosen = filedialog.askdirectory(**kwargs)
+    root.destroy()
+    return chosen or None
+
+
 def _pick_folder_native(title: str = "Select Folder", initial_dir: str | None = None) -> str | None:
     """Open a native OS folder dialog in a clean subprocess so Tk never touches worker threads."""
-    script = (
-        "import sys, tkinter as tk\n"
-        "from tkinter import filedialog\n"
-        "root = tk.Tk()\n"
-        "root.withdraw()\n"
-        "root.attributes('-topmost', True)\n"
-        "kwargs = {'title': sys.argv[1]}\n"
-        "if len(sys.argv) > 2 and sys.argv[2]:\n"
-        "    kwargs['initialdir'] = sys.argv[2]\n"
-        "p = filedialog.askdirectory(**kwargs)\n"
-        "root.destroy()\n"
-        "if p:\n"
-        "    print(p)\n"
-    )
     init = ""
     if initial_dir:
         cand = Path(initial_dir).expanduser()
@@ -607,12 +611,25 @@ def _pick_folder_native(title: str = "Select Folder", initial_dir: str | None = 
             cand = cand.parent
         if cand.is_dir():
             init = str(cand.resolve())
+    label = title or "Select Folder"
+    if is_frozen():
+        cmd = [sys.executable, "--pick-folder", label, init]
+    else:
+        script = (
+            "import sys; "
+            "from manhwa_recap.ui.server import run_folder_picker_dialog; "
+            "p = run_folder_picker_dialog(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ''); "
+            "print(p) if p else None"
+        )
+        cmd = [sys.executable, "-c", script, label, init]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     proc = subprocess.run(
-        [sys.executable, "-c", script, title or "Select Folder", init],
+        cmd,
         capture_output=True,
         text=True,
         timeout=120,
         shell=False,
+        creationflags=flags,
         check=False,
     )
     if proc.returncode != 0:
@@ -1930,7 +1947,10 @@ def launch_ui(
         timer.daemon = True
         timer.start()
 
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    kwargs: dict[str, Any] = {"host": "127.0.0.1", "port": port, "log_level": "info"}
+    if sys.stderr is None or not hasattr(sys.stderr, "isatty"):
+        kwargs["log_config"] = None
+    uvicorn.run(app, **kwargs)
 
 
-__all__ = ["create_app", "launch_ui"]
+__all__ = ["create_app", "launch_ui", "run_folder_picker_dialog"]

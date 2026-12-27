@@ -14,7 +14,22 @@ import webbrowser
 
 from manhwa_recap.config import APP_HOME
 
-STUDIO_ICON_PATH: Path = Path(__file__).resolve().parent / "static" / "studio.ico"
+def is_frozen() -> bool:
+    """Return True when running inside a PyInstaller / frozen standalone executable."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def static_dir() -> Path:
+    """Resolve the Studio static assets directory for both source and frozen builds."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cand = Path(meipass) / "manhwa_recap" / "ui" / "static"
+        if cand.is_dir():
+            return cand
+    return Path(__file__).resolve().parent / "static"
+
+
+STUDIO_ICON_PATH: Path = static_dir() / "studio.ico"
 _ICON_SIZES: list[tuple[int, int]] = [
     (16, 16),
     (32, 32),
@@ -145,6 +160,21 @@ def _pythonw_executable() -> Path:
     return exe
 
 
+def server_command(port: int = 8765) -> list[str]:
+    """Build the subprocess command to start the local Studio server silently."""
+    if is_frozen():
+        return [str(Path(sys.executable)), "--server", "--port", str(int(port))]
+    return [
+        str(_pythonw_executable()),
+        "-m",
+        "manhwa_recap.cli",
+        "ui",
+        "--no-browser",
+        "--port",
+        str(int(port)),
+    ]
+
+
 def launch_desktop_app(port: int = 8765, timeout_s: float = 15.0) -> None:
     """Start the local server silently (if not running) and open a standalone app window."""
     url = f"http://127.0.0.1:{port}"
@@ -155,7 +185,6 @@ def launch_desktop_app(port: int = 8765, timeout_s: float = 15.0) -> None:
 
     APP_HOME.mkdir(parents=True, exist_ok=True)
     log_path = APP_HOME / "studio.log"
-    py_exe = _pythonw_executable()
     flags = 0
     if sys.platform == "win32":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
@@ -164,15 +193,7 @@ def launch_desktop_app(port: int = 8765, timeout_s: float = 15.0) -> None:
 
     with open(log_path, "ab") as log_fh:
         subprocess.Popen(
-            [
-                str(py_exe),
-                "-m",
-                "manhwa_recap.cli",
-                "ui",
-                "--no-browser",
-                "--port",
-                str(port),
-            ],
+            server_command(port),
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=log_fh,
@@ -201,8 +222,14 @@ def create_desktop_shortcut(shortcut_dir: Path | None = None, port: int = 8765) 
     target_dir = Path(shortcut_dir) if shortcut_dir is not None else (Path.home() / "Desktop")
     target_dir.mkdir(parents=True, exist_ok=True)
     lnk_path = (target_dir / "Manhwa Recap Studio.lnk").resolve()
-    py_exe = _pythonw_executable()
-    work_dir = Path.cwd().resolve()
+    if is_frozen():
+        target_exe = Path(sys.executable).resolve()
+        sc_args = f"--port {int(port)}" if int(port) != 8765 else ""
+        work_dir = target_exe.parent
+    else:
+        target_exe = _pythonw_executable()
+        sc_args = f"-m manhwa_recap.ui.launcher --port {int(port)}"
+        work_dir = Path.cwd().resolve()
 
     def _ps_quote(val: str) -> str:
         return "'" + val.replace("'", "''") + "'"
@@ -210,8 +237,8 @@ def create_desktop_shortcut(shortcut_dir: Path | None = None, port: int = 8765) 
     ps_script = (
         "$ws = New-Object -ComObject WScript.Shell; "
         f"$sc = $ws.CreateShortcut({_ps_quote(str(lnk_path))}); "
-        f"$sc.TargetPath = {_ps_quote(str(py_exe))}; "
-        f"$sc.Arguments = {_ps_quote(f'-m manhwa_recap.ui.launcher --port {int(port)}')}; "
+        f"$sc.TargetPath = {_ps_quote(str(target_exe))}; "
+        f"$sc.Arguments = {_ps_quote(sc_args)}; "
         f"$sc.WorkingDirectory = {_ps_quote(str(work_dir))}; "
         f"$sc.IconLocation = {_ps_quote(str(icon_path))}; "
         "$sc.Description = 'Manhwa Recap Studio'; "
@@ -251,9 +278,12 @@ __all__ = [
     "create_desktop_shortcut",
     "ensure_studio_icon",
     "find_chromium_app_browser",
+    "is_frozen",
     "is_studio_running",
     "launch_desktop_app",
     "open_studio_window",
+    "server_command",
+    "static_dir",
 ]
 
 

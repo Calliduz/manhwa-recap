@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from dotenv import dotenv_values
@@ -32,6 +33,8 @@ def _resolve_env_path(env_path: Path | None) -> Path:
     override = os.environ.get(ENV_PATH_VAR, "").strip()
     if override:
         return Path(override)
+    if getattr(sys, "frozen", False):
+        return APP_HOME / ".env"
     return Path.cwd() / ".env"
 
 

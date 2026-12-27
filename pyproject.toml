@@ -26,6 +26,8 @@ dependencies = [
 director = ["google-genai"]
 align = ["faster-whisper"]
 kokoro = ["kokoro-onnx"]
+studio = ["faster-whisper", "google-genai"]
+build = ["pyinstaller>=6.10"]
 dev = ["pytest"]
 
 [project.scripts]
@@ -33,6 +35,9 @@ manhwa-recap = "manhwa_recap.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"manhwa_recap.ui" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
