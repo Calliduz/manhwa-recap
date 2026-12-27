@@ -472,3 +472,105 @@ def test_list_voices_providers(monkeypatch: pytest.MonkeyPatch):
     assert len(list_voices("kokoro")) > 0
     with pytest.raises(ValueError, match="Unsupported TTS provider"):
         list_voices("unknown_provider")
+
+
+def test_build_timeline_short_multipanel_beat_stays_monotonic_and_zero_drift():
+    panels = [
+        PanelInfo(id="p1", path="1.jpg", width=800, height=1000),
+        PanelInfo(id="p2", path="2.jpg", width=800, height=1000),
+        PanelInfo(id="p3", path="3.jpg", width=800, height=1000),
+    ]
+    manifest = PanelManifest(chapter_id="ch01", panels=panels)
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            # 0.8s = 19 frames @ 24fps, but 2 panels require 2 * 24 = 48 frames
+            Beat(id="b01", panels=["p1", "p2"], text="No!", mood="action"),
+            Beat(id="b02", panels=["p3"], text="Silence follows across the room.", mood="calm"),
+        ],
+    )
+    segs = build_timeline(
+        bs,
+        manifest,
+        [("b01", 0.0, 0.8), ("b02", 0.8, 10.0)],
+        fps=24,
+        trans_frames=6,
+        min_panel_frames=24,
+    )
+    starts = [s.start_frame for s in segs]
+    assert starts == [0, 24, 48]
+    assert all(starts[i] < starts[i + 1] for i in range(len(starts) - 1))
+    assert all(s.n_frames >= 24 for s in segs)
+    # Subsequent beat absorbs overrun and still finishes at exact round(10.8 * 24) = 259
+    assert segs[-1].start_frame + segs[-1].n_frames == round(10.8 * 24)
+
+
+def test_byo_alignment_stopword_bigram_does_not_hijack_skipped_beat(tmp_path: Path):
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="Morning breaks.", mood="calm"),
+            # Skipped beat shares stopword bigram "in the" with b03
+            Beat(id="b02", panels=["p2"], text="Shadows linger in the valley.", mood="tense"),
+            Beat(id="b03", panels=["p3"], text="Pyo Wol waits in the doorway.", mood="reveal"),
+        ],
+    )
+    fake_words = [
+        WordTiming(text="Morning", start=0.0, end=0.4),
+        WordTiming(text="breaks", start=0.4, end=0.8),
+        WordTiming(text="Pyo", start=4.0, end=4.3),
+        WordTiming(text="Wol", start=4.3, end=4.6),
+        WordTiming(text="waits", start=4.6, end=5.0),
+        WordTiming(text="in", start=5.0, end=5.15),
+        WordTiming(text="the", start=5.15, end=5.3),
+        WordTiming(text="doorway", start=5.3, end=5.8),
+    ]
+    aligned = align_byo_audio(tmp_path / "dummy.wav", bs, transcribed_words=fake_words)
+    assert aligned[0][0] == "b01" and len(aligned[0][3]) == 2
+    assert aligned[1][0] == "b02" and aligned[1][3] == []
+    assert aligned[2][0] == "b03" and len(aligned[2][3]) == 6
+    assert abs(aligned[2][1] - 4.0) < 0.05
+    assert abs(aligned[2][2] - 5.8) < 0.05
+    assert aligned[0][2] <= aligned[1][1] <= aligned[1][2] <= aligned[2][1] < aligned[2][2]
+
+
+def test_synthesize_chapter_kokoro_reuses_single_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    init_count = {"n": 0}
+    tone = (0.3 * np.sin(2.0 * np.pi * 440.0 * np.arange(4800) / 24000.0)).astype(np.float32)
+
+    class FakeKokoro:
+        def __init__(self, model_path: str, voices_path: str) -> None:
+            init_count["n"] += 1
+
+        def create(self, text: str, *, voice: str, speed: float, lang: str) -> tuple[np.ndarray, int]:
+            return tone, 24000
+
+    fake_mod = types.ModuleType("kokoro_onnx")
+    fake_mod.Kokoro = FakeKokoro  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_mod)
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "kokoro-v1.0.onnx").write_bytes(b"fake")
+    (models_dir / "voices-v1.0.bin").write_bytes(b"fake")
+
+    import manhwa_recap.tts as tts_mod
+
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", models_dir)
+
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="First beat.", mood="calm"),
+            Beat(id="b02", panels=["p2"], text="Second beat.", mood="calm"),
+        ],
+    )
+    res = synthesize_chapter(bs, tmp_path / "kokoro_cache", provider="kokoro")
+    assert len(res) == 2
+    assert init_count["n"] == 1
+

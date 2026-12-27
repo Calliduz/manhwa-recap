@@ -369,7 +369,7 @@ def _synthesize_fish(
     return audio_bytes, _audio_ext(audio_bytes, ".mp3"), []
 
 
-def _synthesize_kokoro(tts_text: str, voice: str) -> tuple[bytes, str, list[WordTiming]]:
+def _load_kokoro() -> Any:
     try:
         from kokoro_onnx import Kokoro
     except ImportError as exc:
@@ -386,7 +386,16 @@ def _synthesize_kokoro(tts_text: str, voice: str) -> tuple[bytes, str, list[Word
             "Expected kokoro-v1.0.onnx and voices-v1.0.bin."
         )
 
-    kokoro = Kokoro(str(model_path), str(voices_path))
+    return Kokoro(str(model_path), str(voices_path))
+
+
+def _synthesize_kokoro(
+    tts_text: str,
+    voice: str,
+    kokoro: Any = None,
+) -> tuple[bytes, str, list[WordTiming]]:
+    if kokoro is None:
+        kokoro = _load_kokoro()
     samples, sr = kokoro.create(tts_text, voice=voice, speed=1.0, lang="en-us")
     arr = np.asarray(samples, dtype=np.float32)
     if arr.ndim > 1:
@@ -446,6 +455,7 @@ def synthesize_chapter(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     results: list[SynthesizedBeat] = []
+    kokoro_instance: Any = None
 
     for beat in beat_sheet.beats:
         display_text = strip_tone_tags(beat.text)
@@ -488,7 +498,11 @@ def synthesize_chapter(
             elif prov == "fish":
                 audio_bytes, ext, raw_words = _synthesize_fish(tts_text, resolved_voice, api_keys)
             else:
-                audio_bytes, ext, raw_words = _synthesize_kokoro(tts_text, resolved_voice)
+                if kokoro_instance is None:
+                    kokoro_instance = _load_kokoro()
+                audio_bytes, ext, raw_words = _synthesize_kokoro(
+                    tts_text, resolved_voice, kokoro=kokoro_instance
+                )
 
             audio_path = target_dir / f"{digest}{ext}"
             _write_atomic(audio_path, audio_bytes)

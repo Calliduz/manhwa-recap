@@ -144,7 +144,7 @@ def _find_best_window_match(
             accepted = (longest >= 2) or (matched >= 1 and non_stop)
         else:
             accepted = (
-                longest >= 2
+                (longest >= 2 and non_stop)
                 or (matched >= 2 and coverage >= 0.45 and non_stop)
                 or (coverage >= 0.50 and non_stop)
             )
@@ -340,6 +340,7 @@ def build_timeline(
     dur_map = {bid: (float(start_s), float(dur_s)) for bid, start_s, dur_s in beat_durations}
 
     pending: list[tuple[TimelineSegment, int]] = []  # (segment, non_overlap_slot_len)
+    cursor_frame = 0
 
     for beat in beat_sheet.beats:
         if beat.id not in dur_map or not beat.panels:
@@ -348,13 +349,14 @@ def build_timeline(
         end_s = start_s + max(0.0, dur_s)
         beat_start_f = int(round(start_s * fps))
         beat_end_f = int(round(end_s * fps))
-        total_frames = max(0, beat_end_f - beat_start_f)
+        effective_start = max(beat_start_f, cursor_frame) if pending else beat_start_f
+        total_frames = max(0, beat_end_f - effective_start)
 
         panels = [panel_map.get(pid) for pid in beat.panels]
         weights = [_panel_weight(p) for p in panels]
         slot_lengths = _allocate_slot_lengths(total_frames, weights, min_panel_frames)
 
-        cur_frame = beat_start_f
+        cur_frame = effective_start
         for p_idx, (pid, pinfo, slot_len) in enumerate(zip(beat.panels, panels, slot_lengths)):
             override = beat.panel_overrides.get(pid)
             camera = (
@@ -389,14 +391,16 @@ def build_timeline(
             )
             pending.append((seg, slot_len))
             cur_frame += slot_len
+        cursor_frame = cur_frame
 
-    # Add transition overlap to non-final segments without shifting any cut boundary.
+    # Add transition overlap to non-final segments when adjacent without shifting cut boundaries.
     segments: list[TimelineSegment] = []
     for idx, (seg, slot_len) in enumerate(pending):
         if idx < len(pending) - 1 and trans_frames > 0:
-            next_slot_len = pending[idx + 1][1]
-            overlap = min(trans_frames, slot_len, next_slot_len)
-            seg = seg.model_copy(update={"n_frames": slot_len + overlap})
+            next_seg, next_slot_len = pending[idx + 1]
+            if next_seg.start_frame <= seg.start_frame + slot_len:
+                overlap = min(trans_frames, slot_len, next_slot_len)
+                seg = seg.model_copy(update={"n_frames": slot_len + overlap})
         segments.append(seg)
 
     return segments
