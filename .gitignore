@@ -1,0 +1,16 @@
+.superpowers/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.env
+*.egg-info/
+dist/
+build/
+work/
+cache/
+output/
+*.mp4
+*.srt
+*.wav
+*.mp3
