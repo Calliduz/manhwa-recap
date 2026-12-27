@@ -352,3 +352,139 @@ def test_drop_chapter_bat_exists_and_calls_render():
     assert "manhwa-recap render" in content
     assert "%~1" in content
     assert "pause" in content.lower()
+
+
+def test_byo_audio_gaps_extend_visuals_without_shifting_words(tmp_path: Path, monkeypatch):
+    from manhwa_recap.pipeline import _prepare_byo_multi_chapter_audio
+
+    sr = 44100
+    total_dur = 6.0
+    fake_pcm = np.zeros((2, int(round(total_dur * sr))), dtype=np.float32)
+
+    bs = BeatSheet(
+        series_title="Sync",
+        chapter_id="ch01",
+        chapter_recap="",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="First line.", mood="calm"),
+            Beat(id="b02", panels=["p2"], text="Second line.", mood="tense"),
+        ],
+    )
+    fake_aligned = [
+        (
+            "ch01::b01",
+            0.4,
+            2.0,
+            [
+                WordTiming(text="First", start=0.4, end=1.1),
+                WordTiming(text="line.", start=1.1, end=2.0),
+            ],
+        ),
+        (
+            "ch01::b02",
+            3.5,
+            5.0,
+            [
+                WordTiming(text="Second", start=3.5, end=4.2),
+                WordTiming(text="line.", start=4.2, end=5.0),
+            ],
+        ),
+    ]
+    monkeypatch.setattr(
+        "manhwa_recap.pipeline.decode_audio_stereo_44k",
+        lambda path, trim_silence=False: (fake_pcm, total_dur),
+    )
+    monkeypatch.setattr(
+        "manhwa_recap.pipeline.align_byo_audio",
+        lambda path, combined_bs, model_size="base.en": fake_aligned,
+    )
+
+    out = _prepare_byo_multi_chapter_audio(
+        audio_path=tmp_path / "byo.wav",
+        whisper_model="base.en",
+        chapter_beat_sheets=[("ch01", bs)],
+    )
+    _pcm, beat_durs, chapter_words = out["ch01"]
+
+    # Contiguous visual timeline covering full [0.0, 6.0] chapter audio
+    assert len(beat_durs) == 2
+    assert beat_durs[0][0] == "b01" and abs(beat_durs[0][1] - 0.0) < 1e-6 and abs(beat_durs[0][2] - 3.5) < 1e-6
+    assert beat_durs[1][0] == "b02" and abs(beat_durs[1][1] - 3.5) < 1e-6 and abs(beat_durs[1][2] - 2.5) < 1e-6
+    assert abs(sum(d for _, _, d in beat_durs) - total_dur) < 1e-6
+
+    # Spoken word timings remain exact (not stretched into silence gaps)
+    assert [(w.text, round(w.start, 2), round(w.end, 2)) for w in chapter_words] == [
+        ("First", 0.4, 1.1),
+        ("line.", 1.1, 2.0),
+        ("Second", 3.5, 4.2),
+        ("line.", 4.2, 5.0),
+    ]
+
+
+def test_render_segment_stamps_captions_at_emitted_frame_and_clears_after_speech(tmp_path: Path):
+    from manhwa_recap.models import TimelineSegment
+    from manhwa_recap.pipeline import _render_chapter_segment
+
+    panel_path = tmp_path / "panel.png"
+    cv2.imwrite(str(panel_path), np.full((640, 360, 3), 24, dtype=np.uint8))
+
+    seg_mp4 = tmp_path / "seg.mp4"
+    timeline = [
+        TimelineSegment(
+            beat_id="b01",
+            panel_id="001_01",
+            start_frame=0,
+            n_frames=24,  # 1.0s visual segment inside a 1.5s chapter (end-padded)
+            mood="calm",
+            camera="gentle_in",
+            vfx="none",
+            sfx=[],
+            is_card=False,
+            panel_path=str(panel_path),
+            width=360,
+            height=640,
+        )
+    ]
+    words = [
+        WordTiming(text="Hello", start=0.05, end=0.55),
+        WordTiming(text="world.", start=0.55, end=1.05),
+    ]
+    cfg = RenderConfig(
+        source=str(tmp_path),
+        mode="recap",
+        fast=True,
+        fps=24,
+        captions=True,
+        karaoke=True,
+        renderer="cpu",
+        encoder="x264",
+    )
+
+    written = _render_chapter_segment(
+        cfg=cfg,
+        seg_mp4=seg_mp4,
+        width=360,
+        height=640,
+        codec="libx264",
+        timeline=timeline,
+        chapter_words=words,
+        chapter_dur_s=1.5,
+        layers={},
+        chapter_id="ch01",
+        start_clock=0.0,
+        emit=lambda _e: None,
+        cancel_event=None,
+    )
+    assert written == 36
+
+    with av.open(str(seg_mp4)) as c:
+        frames = [f.to_ndarray(format="rgb24") for f in c.decode(video=0)]
+
+    # Lower-third caption safe zone (y = 76%–86%, x = 8%–92%)
+    y0, y1 = int(640 * 0.76), int(640 * 0.86)
+    x0, x1 = int(360 * 0.08), int(360 * 0.92)
+    roi_during = frames[6][y0:y1, x0:x1]   # t = 0.25s (caption active)
+    roi_after = frames[30][y0:y1, x0:x1]   # t = 1.25s (trailing silence/pad)
+
+    assert int((roi_during.max(axis=2) > 180).sum()) > 100
+    assert int((roi_after.max(axis=2) > 180).sum()) == 0

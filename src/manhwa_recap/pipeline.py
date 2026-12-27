@@ -381,24 +381,25 @@ def _render_chapter_segment(
         fast=cfg.fast,
     )
     written = 0
-    last_frame: np.ndarray | None = None
+    last_raw_frame: np.ndarray | None = None
+    last_skip_caption = False
     tail_frames: list[np.ndarray] = []
 
-    def _finalize_frame(frame_rgb: np.ndarray, global_frame_idx: int, skip_caption: bool) -> np.ndarray:
-        if caption_renderer is not None and not skip_caption:
-            return caption_renderer.stamp(
-                frame_rgb,
-                time_s=global_frame_idx / float(cfg.fps),
-                karaoke=cfg.karaoke,
-            )
-        return frame_rgb
-
-    def _write_out(frame_rgb: np.ndarray) -> None:
-        nonlocal written, last_frame
+    def _write_out(raw_frame_rgb: np.ndarray, skip_caption: bool) -> None:
+        nonlocal written, last_raw_frame, last_skip_caption
         if written >= total_frames:
             return
-        writer.write_frame(frame_rgb)
-        last_frame = frame_rgb
+        if caption_renderer is not None and not skip_caption:
+            out_frame = caption_renderer.stamp(
+                raw_frame_rgb,
+                time_s=written / float(cfg.fps),
+                karaoke=cfg.karaoke,
+            )
+        else:
+            out_frame = raw_frame_rgb
+        writer.write_frame(out_frame)
+        last_raw_frame = raw_frame_rgb
+        last_skip_caption = skip_caption
         written += 1
 
     try:
@@ -406,6 +407,12 @@ def _render_chapter_segment(
             _check_cancel(cancel_event)
             if written >= total_frames:
                 break
+
+            # Hold the last uncaptioned frame across any gap before start_f so captions stay locked.
+            if last_raw_frame is not None:
+                while written < start_f and written < total_frames:
+                    _check_cancel(cancel_event)
+                    _write_out(last_raw_frame, skip_caption=last_skip_caption)
 
             lead_seg = grp[0]
             dur_s = n_frames / float(cfg.fps)
@@ -495,7 +502,7 @@ def _render_chapter_segment(
                 if local_i >= n_frames - overlap_out:
                     new_tail.append(frame_rgb)
                 else:
-                    _write_out(_finalize_frame(frame_rgb, global_f, skip_caption))
+                    _write_out(frame_rgb, skip_caption=skip_caption)
 
             tail_frames = new_tail
             emit(
@@ -513,15 +520,15 @@ def _render_chapter_segment(
             del panel_bgr, depth_img, fg_bgra, bg_bgr, bubble_img
 
         # Flush any remaining tail buffer frames after the final group.
-        for offset, tail_f in enumerate(tail_frames):
+        for tail_f in tail_frames:
             _check_cancel(cancel_event)
-            _write_out(_finalize_frame(tail_f, written, skip_caption=False))
+            _write_out(tail_f, skip_caption=last_skip_caption)
 
-        # Pad slightly if frame rounding ended short of total_frames.
-        if last_frame is not None:
+        # Pad slightly using the uncaptioned last frame so captions clear cleanly after speech ends.
+        if last_raw_frame is not None:
             while written < total_frames:
                 _check_cancel(cancel_event)
-                _write_out(last_frame)
+                _write_out(last_raw_frame, skip_caption=last_skip_caption)
 
         writer.close()
     except Exception:
@@ -639,13 +646,26 @@ def _prepare_byo_multi_chapter_audio(
         ch_pcm = np.ascontiguousarray(full_pcm[:, start_sample:end_sample], dtype=np.float32)
         prev_end_sample = end_sample
 
+        ch_dur_s = (
+            (ch_pcm.shape[1] / float(SAMPLE_RATE))
+            if ch_pcm.shape[1] > 0
+            else max(0.0, ch_end_s - ch_start_s)
+        )
         beat_durations: list[tuple[str, float, float]] = []
         chapter_words: list[WordTiming] = []
-        for beat, b_start, b_end, b_words in entries:
+        for entry_idx, (beat, b_start, b_end, b_words) in enumerate(entries):
             rel_start = max(0.0, b_start - ch_start_s)
             rel_end = max(rel_start, b_end - ch_start_s)
             dur_s = rel_end - rel_start
-            beat_durations.append((beat.id, rel_start, dur_s))
+
+            # Contiguous visual slot spanning leading silence, inter-beat pauses, and trailing tail.
+            vis_start = 0.0 if entry_idx == 0 else rel_start
+            if entry_idx < len(entries) - 1:
+                next_rel_start = max(vis_start, entries[entry_idx + 1][1] - ch_start_s)
+                vis_end = next_rel_start
+            else:
+                vis_end = max(vis_start, ch_dur_s)
+            beat_durations.append((beat.id, vis_start, max(0.0, vis_end - vis_start)))
 
             display_text = strip_tone_tags(beat.text)
             if display_text and dur_s > 0.0:
