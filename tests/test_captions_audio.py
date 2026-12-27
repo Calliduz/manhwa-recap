@@ -1,0 +1,302 @@
+"""Tests for punctuation-aware captions, SRT export, and sidechain audio mastering."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import wave
+
+import numpy as np
+import pytest
+
+from manhwa_recap.audio import load_and_loop_bgm, master_audio_mix, synthesize_sfx
+from manhwa_recap.captions import (
+    CaptionRenderer,
+    chunk_captions,
+    remap_display_words,
+    write_srt,
+)
+from manhwa_recap.models import WordTiming
+
+
+def test_caption_chunking_breaks_on_sentence_punctuation():
+    words = [
+        WordTiming(text="He", start=0.0, end=0.2),
+        WordTiming(text="runs.", start=0.2, end=0.5),
+        WordTiming(text="In", start=0.6, end=0.8),
+        WordTiming(text="silence.", start=0.8, end=1.2),
+    ]
+    chunks = chunk_captions(words, max_words=6, max_chars=28)
+    assert [c.text for c in chunks] == ["He runs.", "In silence."]
+    assert chunks[0].start == pytest.approx(0.0)
+    assert chunks[0].end == pytest.approx(0.5)
+    assert chunks[1].start == pytest.approx(0.6)
+    assert chunks[1].end == pytest.approx(1.2)
+
+
+def test_caption_chunking_breaks_on_all_hard_punctuation_and_quotes():
+    words = [
+        WordTiming(text="Stop!", start=0.0, end=0.3),
+        WordTiming(text="Why?", start=0.35, end=0.6),
+        WordTiming(text="Wait—", start=0.65, end=0.9),
+        WordTiming(text='"Run."', start=0.95, end=1.2),
+        WordTiming(text="Now", start=1.25, end=1.5),
+    ]
+    chunks = chunk_captions(words, max_words=6, max_chars=28)
+    assert [c.text for c in chunks] == ["Stop!", "Why?", "Wait—", '"Run."', "Now"]
+
+
+def test_caption_chunking_prefers_clause_punctuation_before_limits():
+    words = [
+        WordTiming(text="After", start=0.0, end=0.2),
+        WordTiming(text="the", start=0.2, end=0.3),
+        WordTiming(text="rain", start=0.3, end=0.5),
+        WordTiming(text="fell,", start=0.5, end=0.8),
+        WordTiming(text="the", start=0.8, end=0.9),
+        WordTiming(text="blade", start=0.9, end=1.1),
+        WordTiming(text="flashed", start=1.1, end=1.4),
+        WordTiming(text="cold.", start=1.4, end=1.7),
+    ]
+    chunks = chunk_captions(words, max_words=6, max_chars=28)
+    assert [c.text for c in chunks] == ["After the rain fell,", "the blade flashed cold."]
+
+
+def test_caption_chunking_respects_max_chars_and_oversized_word():
+    words = [
+        WordTiming(text="extraordinarily", start=0.0, end=0.4),
+        WordTiming(text="longwordhere", start=0.4, end=0.8),
+        WordTiming(text="short", start=0.8, end=1.0),
+        WordTiming(text="supercalifragilisticexpialidocious", start=1.0, end=1.5),
+    ]
+    chunks = chunk_captions(words, max_words=6, max_chars=28)
+    assert [c.text for c in chunks] == [
+        "extraordinarily longwordhere",
+        "short",
+        "supercalifragilisticexpialidocious",
+    ]
+    assert chunk_captions([]) == []
+
+
+def test_caption_chunking_token_count_mismatch():
+    # Display "MC Pyo" (2 tokens) vs spoken pronunciation expansion (4 tokens)
+    spoken = [
+        WordTiming(text="em", start=0.0, end=0.2),
+        WordTiming(text="see", start=0.2, end=0.45),
+        WordTiming(text="Pyoh", start=0.5, end=0.75),
+        WordTiming(text="Wohl", start=0.75, end=1.0),
+    ]
+    remapped = remap_display_words("MC Pyo", spoken)
+    assert [w.text for w in remapped] == ["MC", "Pyo"]
+    assert abs(remapped[0].start - 0.0) < 1e-3 and abs(remapped[-1].end - 1.0) < 1e-3
+    for i, w in enumerate(remapped):
+        assert w.end >= w.start
+        if i > 0:
+            assert w.start >= remapped[i - 1].end - 1e-9
+
+    # Also test opposite direction: fewer spoken tokens than display tokens
+    spoken_short = [
+        WordTiming(text="PyoWol", start=1.2, end=2.0),
+        WordTiming(text="strikes", start=2.0, end=2.5),
+    ]
+    remapped_more = remap_display_words("Pyo Wol strikes now!", spoken_short)
+    assert [w.text for w in remapped_more] == ["Pyo", "Wol", "strikes", "now!"]
+    assert remapped_more[0].start == pytest.approx(1.2)
+    assert remapped_more[-1].end == pytest.approx(2.5)
+    for i in range(1, len(remapped_more)):
+        assert remapped_more[i].start == pytest.approx(remapped_more[i - 1].end)
+
+    # Remapped tokens feed cleanly into chunk_captions without drifting
+    chunks = chunk_captions(remapped_more)
+    assert chunks[0].start == pytest.approx(1.2)
+    assert chunks[-1].end == pytest.approx(2.5)
+
+
+def test_remap_display_words_equal_count_and_edge_cases():
+    spoken = [
+        WordTiming(text="Pyoh", start=0.1, end=0.4),
+        WordTiming(text="strikes", start=0.5, end=0.9),
+    ]
+    remapped = remap_display_words("Pyo strikes.", spoken)
+    assert [w.text for w in remapped] == ["Pyo", "strikes."]
+    assert remapped[0].start == pytest.approx(0.1)
+    assert remapped[0].end == pytest.approx(0.4)
+    assert remapped[1].start == pytest.approx(0.5)
+    assert remapped[1].end == pytest.approx(0.9)
+
+    assert remap_display_words("", spoken) == []
+    assert remap_display_words("   ", spoken) == []
+    assert remap_display_words("Hello world", []) == []
+
+    # Zero-duration span must not divide by zero
+    zero = remap_display_words("One two", [WordTiming(text="x", start=3.0, end=3.0)])
+    assert [w.text for w in zero] == ["One", "two"]
+    assert zero[0].start == pytest.approx(3.0)
+    assert zero[-1].end == pytest.approx(3.0)
+
+
+def test_write_srt_format(tmp_path: Path):
+    chunks = chunk_captions(
+        [
+            WordTiming(text="Hello", start=1.25, end=1.75),
+            WordTiming(text="world.", start=1.75, end=2.4),
+            WordTiming(text="Next", start=3.9999, end=5.125),
+            WordTiming(text="line.", start=5.125, end=6.0),
+        ]
+    )
+    out = tmp_path / "nested" / "out.srt"
+    p = write_srt(chunks, out)
+    assert p == out
+    txt = p.read_text(encoding="utf-8")
+    assert "00:00:01,250 --> 00:00:02,400" in txt and "Hello world." in txt
+    assert "00:00:04,000 --> 00:00:06,000" in txt and "Next line." in txt
+    assert txt.startswith("1\n")
+    assert "\n2\n" in txt
+
+
+def test_caption_renderer_safe_zone_karaoke_fade_and_cache():
+    words = [
+        WordTiming(text="Blade", start=1.0, end=1.5),
+        WordTiming(text="falls", start=1.5, end=2.0),
+        WordTiming(text="now.", start=2.0, end=2.5),
+    ]
+    chunks = chunk_captions(words)
+    renderer = CaptionRenderer(chunks, width=720, height=1280)
+    base = np.zeros((1280, 720, 3), dtype=np.uint8)
+
+    # Outside chunk range: frame untouched
+    idle = renderer.stamp(base, 0.2, karaoke=True)
+    assert np.array_equal(idle, base)
+
+    # Mid-chunk karaoke vs non-karaoke
+    f_k = renderer.stamp(base, 1.25, karaoke=True)
+    f_nk = renderer.stamp(base, 1.25, karaoke=False)
+    assert not np.array_equal(f_k, base)
+    assert not np.array_equal(f_k, f_nk)
+    # Input frame must not be mutated
+    assert int(base.sum()) == 0
+
+    # Safe zone check: y in [76%, 86%] (inclusive ±2px margin), width <= 84%
+    ys, xs = np.where(f_k.max(axis=2) > 0)
+    assert ys.size > 0 and xs.size > 0
+    assert ys.min() >= int(0.76 * 1280) - 2
+    assert ys.max() <= int(0.86 * 1280) + 2
+    assert (xs.max() - xs.min() + 1) <= int(0.84 * 720) + 2
+
+    # 90ms fade-in: brightness at +20ms is strictly less than at +250ms
+    f_early = renderer.stamp(base, 1.02, karaoke=True)
+    f_full = renderer.stamp(base, 1.25, karaoke=True)
+    f_late = renderer.stamp(base, 2.48, karaoke=True)
+    assert float(f_early.mean()) < float(f_full.mean())
+    assert float(f_late.mean()) < float(f_full.mean())
+
+    # Cache hit on same chunk & active word
+    cache_size_before = len(renderer._pill_cache)
+    _ = renderer.stamp(base, 1.30, karaoke=True)
+    assert len(renderer._pill_cache) == cache_size_before
+
+    # Long line still stays inside width <= 84% and y in 76%-86%
+    long_chunks = chunk_captions(
+        [WordTiming(text="Superlongcaptionwordthatkeepsgoing", start=0.0, end=2.0)]
+    )
+    long_renderer = CaptionRenderer(long_chunks, width=1080, height=1920)
+    f_long = long_renderer.stamp(np.zeros((1920, 1080, 3), dtype=np.uint8), 1.0)
+    lys, lxs = np.where(f_long.max(axis=2) > 0)
+    assert lys.min() >= int(0.76 * 1920) - 2
+    assert lys.max() <= int(0.86 * 1920) + 2
+    assert (lxs.max() - lxs.min() + 1) <= int(0.84 * 1080) + 2
+
+
+def test_caption_renderer_lru_cache_is_bounded():
+    words = [
+        WordTiming(text=f"Word{i}.", start=float(i), end=float(i) + 0.8)
+        for i in range(45)
+    ]
+    chunks = chunk_captions(words)
+    assert len(chunks) == 45
+    renderer = CaptionRenderer(chunks, width=360, height=640)
+    base = np.zeros((640, 360, 3), dtype=np.uint8)
+
+    for i in range(45):
+        _ = renderer.stamp(base, float(i) + 0.4, karaoke=True)
+        assert len(renderer._pill_cache) <= 32
+
+    assert len(renderer._pill_cache) == 32
+    oldest_key = next(iter(renderer._pill_cache))
+    assert oldest_key == (360, 640, 13, 0)
+
+    # Touching oldest_key promotes it to most-recently-used before next eviction
+    _ = renderer.stamp(base, 13.4, karaoke=True)
+    assert next(iter(renderer._pill_cache)) == (360, 640, 14, 0)
+    assert next(reversed(renderer._pill_cache)) == oldest_key
+
+
+def test_synthesize_sfx_cues():
+    for cue in ("impact", "whoosh", "slash", "riser"):
+        audio = synthesize_sfx(cue, sr=44100)
+        assert audio.dtype == np.float32
+        assert audio.ndim == 2 and audio.shape[0] == 2 and audio.shape[1] > 4410
+        peak = float(np.max(np.abs(audio)))
+        assert 0.05 < peak <= 0.90
+
+    with pytest.raises(ValueError, match="Unknown SFX cue"):
+        synthesize_sfx("laser_beam")
+
+
+def test_load_and_loop_bgm_procedural_and_file(tmp_path: Path):
+    sr = 44100
+    for mood in ("tense", "action", "somber", "calm"):
+        bed = load_and_loop_bgm(None, duration_s=1.5, mood=mood, sr=sr)
+        assert bed.dtype == np.float32
+        assert bed.shape == (2, int(1.5 * sr))
+        assert float(np.max(np.abs(bed))) > 0.01
+
+    # Write a short 0.5s stereo WAV and loop it to 2.2s
+    wav_path = tmp_path / "short_bgm.wav"
+    t = np.linspace(0, 0.5, int(0.5 * sr), endpoint=False, dtype=np.float32)
+    tone = (0.3 * np.sin(2.0 * np.pi * 220.0 * t) * 32767.0).astype(np.int16)
+    stereo = np.column_stack([tone, tone]).ravel()
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(stereo.tobytes())
+
+    looped = load_and_loop_bgm(wav_path, duration_s=2.2, sr=sr)
+    assert looped.dtype == np.float32
+    assert looped.shape == (2, int(2.2 * sr))
+    assert float(np.abs(looped[:, sr:]).mean()) > 0.05
+
+    with pytest.raises(FileNotFoundError):
+        load_and_loop_bgm(tmp_path / "missing.wav", duration_s=1.0, sr=sr)
+
+
+def test_master_audio_ducks_bgm_and_limits_peak():
+    sr = 44100
+    voice = np.zeros((2, sr * 2), dtype=np.float32)
+    voice[:, sr:] = 0.5  # speaking in second half only
+    bgm = np.full((2, sr * 2), 0.3, dtype=np.float32)
+    mix = master_audio_mix(voice, bgm, sfx_events=[(1.2, "impact")], sr=sr)
+    assert mix.shape == (2, sr * 2)
+    assert float(np.max(np.abs(mix))) <= 0.89  # <= -1 dBFS limiter
+
+    # Check ducking happened on bgm-only mix via comparing residual
+    duck_only = master_audio_mix(np.zeros_like(voice), bgm, sfx_events=[], sr=sr)
+    assert float(np.abs(duck_only[:, sr + 20000]).mean()) > 0.1
+
+    # Verify ~65% sidechain ducking when narrator is active (no SFX)
+    mix_no_sfx = master_audio_mix(voice, bgm, sfx_events=[], sr=sr)
+    residual = mix_no_sfx - voice
+    silent_bgm = float(np.abs(residual[:, 20000:30000]).mean())
+    ducked_bgm = float(np.abs(residual[:, sr + 20000 : sr + 30000]).mean())
+    assert silent_bgm == pytest.approx(0.30, abs=0.02)
+    assert ducked_bgm == pytest.approx(0.30 * 0.35, abs=0.02)
+
+    # Verify smooth transition envelope (not a single-sample step jump)
+    transition = residual[0, sr : sr + int(0.05 * sr)]
+    assert transition[0] > transition[-1] + 0.05
+
+    # Verify limiter holds even on extreme hot inputs
+    hot_voice = np.full((2, sr), 2.5, dtype=np.float32)
+    hot_bgm = np.full((2, sr), 1.5, dtype=np.float32)
+    hot_mix = master_audio_mix(hot_voice, hot_bgm, sfx_events=[(0.1, "impact"), (0.1, "slash")], sr=sr)
+    assert float(np.max(np.abs(hot_mix))) <= 0.89
+    assert np.isfinite(hot_mix).all()
