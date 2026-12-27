@@ -241,6 +241,103 @@ def test_cancel_running_job(tmp_path, monkeypatch):
     assert client.post("/api/jobs/missing/cancel").status_code == 404
 
 
+def test_inspect_and_prep_prompt_and_save_script_endpoints(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    import cv2
+    import numpy as np
+
+    upload_dir = tmp_path / "uploads"
+    prep_dir = tmp_path / "prep"
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setenv("MANHWA_RECAP_PREP_DIR", str(prep_dir))
+
+    # Build a synthetic panel PNG inside a nested series .zip
+    panel = np.full((600, 360, 3), 50, dtype=np.uint8)
+    cv2.rectangle(panel, (30, 30), (330, 570), (200, 120, 40), 6)
+    panel[:20, :] = 0
+    panel[-20:, :] = 0
+    ok, png_buf = cv2.imencode(".png", panel)
+    assert ok
+
+    def _make_cbz(name: str) -> bytes:
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as iz:
+            iz.writestr(name, png_buf.tobytes())
+        return b.getvalue()
+
+    series_zip = tmp_path / "TestSeries.zip"
+    with zipfile.ZipFile(series_zip, "w") as oz:
+        oz.writestr("Chapter 2.cbz", _make_cbz("001.png"))
+        oz.writestr("Chapter 1.cbz", _make_cbz("001.png"))
+
+    client = TestClient(create_app())
+
+    ins = client.post("/api/inspect", json={"source": str(series_zip)})
+    assert ins.status_code == 200
+    ins_body = ins.json()
+    assert ins_body["source_id"] == "archive"
+    assert ins_body["chapter_count"] == 2
+    assert [c["id"] for c in ins_body["chapters"]] == ["Chapter 1", "Chapter 2"]
+
+    prep = client.post(
+        "/api/prep-prompt",
+        json={"source": str(series_zip), "chapter_start": 1, "chapter_end": 1},
+    )
+    assert prep.status_code == 200
+    prep_body = prep.json()
+    assert len(prep_body["chapters"]) == 1
+    ch_res = prep_body["chapters"][0]
+    assert ch_res["chapter_id"] == "Chapter 1"
+    assert ch_res["panel_count"] >= 1
+    assert ch_res["sheet_count"] >= 1
+    assert Path(ch_res["prompt_path"]).is_file()
+    assert Path(ch_res["sheets_dir"]).is_dir()
+    assert "BeatSheet" in ch_res["prompt_text"]
+
+    # Save pasted JSON with markdown code fence + pronunciation estimate
+    raw_fenced = (
+        "```json\n"
+        + json.dumps(
+            {
+                "series_title": "Test",
+                "chapter_id": "Chapter 1",
+                "beats": [
+                    {
+                        "id": "b01",
+                        "panels": ["001_01"],
+                        "text": "[whispering] Hello Pyo.",
+                        "mood": "calm",
+                    }
+                ],
+            }
+        )
+        + "\n```"
+    )
+    saved = client.post(
+        "/api/save-script",
+        json={"raw_json": raw_fenced, "pronunciations": {"Pyo": "Pyoh"}},
+    )
+    assert saved.status_code == 200
+    saved_body = saved.json()
+    assert Path(saved_body["path"]).is_file()
+    assert saved_body["chapter_ids"] == ["Chapter 1"]
+    assert saved_body["estimate"]["characters"] == 11  # "Hello Pyoh."
+    assert saved_body["estimate"]["elevenlabs_credits_multilingual_v2"] == 11
+    assert saved_body["estimate"]["elevenlabs_credits_flash_v2_5"] == 6
+
+    est = client.post(
+        "/api/estimate-script",
+        json={"script_path": saved_body["path"], "pronunciations": {"Pyo": "Pyoh"}},
+    )
+    assert est.status_code == 200
+    assert est.json()["estimate"]["characters"] == 11
+
+    # Invalid JSON rejected cleanly with 400
+    bad = client.post("/api/save-script", json={"raw_json": "{not valid json"})
+    assert bad.status_code == 400
+
+
 def test_open_folder_security_and_behavior(tmp_path, monkeypatch):
     opened: list[Path] = []
     monkeypatch.setattr("manhwa_recap.ui.server._open_directory", lambda p: opened.append(p))

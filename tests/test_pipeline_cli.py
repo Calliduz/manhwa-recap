@@ -488,3 +488,59 @@ def test_render_segment_stamps_captions_at_emitted_frame_and_clears_after_speech
 
     assert int((roi_during.max(axis=2) > 180).sum()) > 100
     assert int((roi_after.max(axis=2) > 180).sum()) == 0
+
+
+def test_pipeline_chapter_range_and_multi_chapter_script_array(tmp_path: Path, monkeypatch):
+    series = tmp_path / "series"
+    scripts_list: list[dict] = []
+    for ch_name, color in (("ch01", (200, 100, 50)), ("ch02", (50, 180, 220)), ("ch03", (80, 80, 200))):
+        ch_dir = series / ch_name
+        ch_dir.mkdir(parents=True)
+        _write_synthetic_panel(ch_dir / "001.png", color_bgr=color)
+        scripts_list.append(
+            BeatSheet(
+                series_title="Series",
+                chapter_id=ch_name,
+                beats=[Beat(id="b01", panels=["001_01"], text=f"Narration for {ch_name}.", mood="calm")],
+            ).model_dump()
+        )
+
+    array_script = tmp_path / "all_beats.json"
+    array_script.write_text(json.dumps(scripts_list), encoding="utf-8")
+
+    synth_calls: list[tuple[str, str | None]] = []
+
+    def fake_synth(beat_sheet, *a, **k):
+        synth_calls.append((beat_sheet.chapter_id, k.get("model")))
+        return [
+            SynthesizedBeat(
+                beat_id=beat_sheet.beats[0].id,
+                audio_path=tmp_path / f"{beat_sheet.chapter_id}.wav",
+                pcm=np.zeros((2, 44100), dtype=np.float32),
+                duration_s=1.0,
+                words=[],
+            )
+        ]
+
+    monkeypatch.setattr("manhwa_recap.pipeline.synthesize_chapter", fake_synth)
+
+    out_mp4 = tmp_path / "ch2_only.mp4"
+    cfg = RenderConfig(
+        source=str(series),
+        output=str(out_mp4),
+        mode="recap",
+        fast=True,
+        script_path=str(array_script),
+        tts_provider="elevenlabs",
+        tts_model="eleven_flash_v2_5",
+        chapter_start=2,
+        chapter_end=2,
+        encoder="x264",
+        renderer="cpu",
+    )
+    res = run_pipeline(cfg)
+    assert res.exists() and verify_segment_file(res)
+    assert synth_calls == [("ch02", "eleven_flash_v2_5")]
+    srt_text = out_mp4.with_suffix(".srt").read_text(encoding="utf-8")
+    assert "Narration for ch02." in srt_text
+    assert "ch01" not in srt_text and "ch03" not in srt_text

@@ -147,6 +147,9 @@ class RenderConfig(BaseModel):
     pronunciations_path: str | None = None
     tts_provider: Literal["edge", "elevenlabs", "fish", "kokoro"] = "edge"
     tts_voice: str | None = None
+    tts_model: str | None = None
+    chapter_start: int | None = None
+    chapter_end: int | None = None
     whisper_model: str = "base.en"
     encoder: Literal["auto", "qsv", "x264"] = "auto"
     renderer: Literal["auto", "gl", "cpu"] = "auto"

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -53,6 +54,13 @@ _ELEVENLABS_VOICES: list[str] = [
     "ErXwobaYiN019PkySvjV",
     "EXAVITQu4vr4xnSDxMaL",
 ]
+
+DEFAULT_ELEVENLABS_MODEL = "eleven_multilingual_v2"
+ELEVENLABS_CREDIT_MULTIPLIER: dict[str, float] = {
+    "eleven_multilingual_v2": 1.0,
+    "eleven_flash_v2_5": 0.5,
+    "eleven_turbo_v2_5": 0.5,
+}
 
 _FISH_VOICES: list[str] = ["default"]
 
@@ -311,10 +319,12 @@ def _synthesize_elevenlabs(
     tts_text: str,
     voice: str,
     api_keys: dict[str, str] | None,
+    model: str | None = None,
 ) -> tuple[bytes, str, list[WordTiming]]:
     api_key = _resolve_api_key("ELEVENLABS_API_KEY", api_keys)
+    resolved_model = (model or "").strip() or DEFAULT_ELEVENLABS_MODEL
     headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
-    payload = {"text": tts_text, "model_id": "eleven_multilingual_v2"}
+    payload = {"text": tts_text, "model_id": resolved_model}
     base_url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice}"
 
     resp = httpx.post(
@@ -432,6 +442,35 @@ def list_voices(provider: str) -> list[str]:
     raise ValueError(f"Unsupported TTS provider: {provider!r}")
 
 
+def estimate_tts_usage(
+    beat_sheets: list[BeatSheet],
+    pronunciations: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Estimate TTS character, word, duration, and ElevenLabs credit usage."""
+    total_beats = 0
+    total_chars = 0
+    total_words = 0
+
+    for sheet in beat_sheets:
+        mapping = pronunciations if pronunciations is not None else sheet.pronunciations
+        for beat in sheet.beats:
+            total_beats += 1
+            display_text = strip_tone_tags(beat.text)
+            tts_text = _prepare_tts_text(beat.text, "elevenlabs", mapping)
+            total_chars += len(tts_text)
+            total_words += len([tok for tok in display_text.split() if tok])
+
+    return {
+        "chapters": len(beat_sheets),
+        "beats": total_beats,
+        "characters": total_chars,
+        "words": total_words,
+        "est_duration_min": round(total_words / 150.0, 2),
+        "elevenlabs_credits_multilingual_v2": int(total_chars),
+        "elevenlabs_credits_flash_v2_5": int(math.ceil(total_chars * 0.5)),
+    }
+
+
 def synthesize_chapter(
     beat_sheet: BeatSheet,
     cache_dir: Path,
@@ -439,6 +478,7 @@ def synthesize_chapter(
     voice: str | None = None,
     pronunciations: dict[str, str] | None = None,
     api_keys: dict[str, str] | None = None,
+    model: str | None = None,
 ) -> list[SynthesizedBeat]:
     """Synthesize every beat in ``beat_sheet`` with content-addressed disk caching.
 
@@ -474,11 +514,15 @@ def synthesize_chapter(
             )
             continue
 
-        key_payload = json.dumps(
-            {"provider": prov, "voice": resolved_voice, "text": tts_text},
-            sort_keys=True,
-            ensure_ascii=False,
-        )
+        key_obj: dict[str, Any] = {
+            "provider": prov,
+            "voice": resolved_voice,
+            "text": tts_text,
+        }
+        cleaned_model = (model or "").strip()
+        if prov == "elevenlabs" and cleaned_model and cleaned_model != DEFAULT_ELEVENLABS_MODEL:
+            key_obj["model"] = cleaned_model
+        key_payload = json.dumps(key_obj, sort_keys=True, ensure_ascii=False)
         digest = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
         meta_path = target_dir / f"{digest}.json"
         cached_audio = _find_cached_audio(target_dir, digest)
@@ -493,7 +537,7 @@ def synthesize_chapter(
                 audio_bytes, ext, raw_words = _synthesize_edge(tts_text, resolved_voice)
             elif prov == "elevenlabs":
                 audio_bytes, ext, raw_words = _synthesize_elevenlabs(
-                    tts_text, resolved_voice, api_keys
+                    tts_text, resolved_voice, api_keys, model=cleaned_model or None
                 )
             elif prov == "fish":
                 audio_bytes, ext, raw_words = _synthesize_fish(tts_text, resolved_voice, api_keys)
@@ -536,9 +580,12 @@ def synthesize_chapter(
 
 
 __all__ = [
+    "DEFAULT_ELEVENLABS_MODEL",
+    "ELEVENLABS_CREDIT_MULTIPLIER",
     "SAMPLE_RATE",
     "SynthesizedBeat",
     "decode_audio_stereo_44k",
+    "estimate_tts_usage",
     "list_voices",
     "synthesize_chapter",
 ]

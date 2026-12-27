@@ -222,3 +222,58 @@ def test_registry_loads_entry_point_plugin(tmp_path: Path):
         reg = SourceRegistry()
         assert reg.load_plugins(tmp_path) == 1
         assert reg.resolve("ep://series").id == "ep_dummy"
+
+
+def test_archive_nested_cbz_series_pack(tmp_path: Path):
+    import io
+
+    def _make_cbz_bytes(entries: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as inner:
+            for name, data in entries.items():
+                inner.writestr(name, data)
+        return buf.getvalue()
+
+    series_zip = tmp_path / "SeriesPack.zip"
+    with zipfile.ZipFile(series_zip, "w") as outer:
+        outer.writestr("Chapter 10_def.cbz", _make_cbz_bytes({"001.jpg": b"c10"}))
+        outer.writestr("Chapter 2_abc.cbz", _make_cbz_bytes({"001.png": b"c2"}))
+        outer.writestr(
+            "Chapter 1_xyz.cbz",
+            _make_cbz_bytes(
+                {
+                    "002.webp": b"p2",
+                    "001.webp": b"p1",
+                    "../evil_inner.jpg": b"bad",
+                }
+            ),
+        )
+        outer.writestr("__MACOSX/._Chapter 1_xyz.cbz", b"junk")
+
+    src = ArchiveSource()
+    refs = src.list_chapters(str(series_zip))
+    assert [r.id for r in refs] == ["Chapter 1_xyz", "Chapter 2_abc", "Chapter 10_def"]
+    assert refs[0].extra["nested_member"] == "Chapter 1_xyz.cbz"
+
+    out = src.fetch_chapter(refs[0], tmp_path / "ch1_out")
+    assert sorted(p.name for p in out.iterdir()) == ["001.webp", "002.webp"]
+    assert not (tmp_path / "evil_inner.jpg").exists()
+
+
+def test_archive_multi_subfolder_series_zip(tmp_path: Path):
+    series_zip = tmp_path / "FoldersPack.zip"
+    with zipfile.ZipFile(series_zip, "w") as zf:
+        zf.writestr("ch10/001.jpg", b"c10")
+        zf.writestr("ch2/002.jpg", b"c2b")
+        zf.writestr("ch2/001.jpg", b"c2a")
+
+    src = ArchiveSource()
+    refs = src.list_chapters(str(series_zip))
+    assert [r.id for r in refs] == ["ch2", "ch10"]
+    assert refs[0].extra["subpath"] == "ch2"
+
+    out = src.fetch_chapter(refs[0], tmp_path / "ch2_out")
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()) == [
+        "001.jpg",
+        "002.jpg",
+    ]

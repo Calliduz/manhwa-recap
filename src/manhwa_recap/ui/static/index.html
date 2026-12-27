@@ -244,6 +244,7 @@
 
     input[type="text"],
     input[type="password"],
+    input[type="number"],
     select,
     textarea {
       width: 100%;
@@ -291,6 +292,77 @@
       border-radius: var(--radius-sm);
       background: var(--bg-surface);
       border: 1px solid var(--border-subtle);
+    }
+
+    .segmented.cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .estimate-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .estimate-strip strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .estimate-meta {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .prompt-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+    }
+
+    .prompt-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .range-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .range-row input[type="number"] {
+      width: 78px;
+      min-height: 30px;
+      padding: 4px 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    textarea.code-input {
+      min-height: 112px;
+      resize: vertical;
+      line-height: 1.45;
+      font-family: var(--font-mono);
+      font-size: 12px;
     }
 
     .seg-option {
@@ -446,7 +518,9 @@
       }
       input[type="text"]:hover,
       input[type="password"]:hover,
-      select:hover {
+      input[type="number"]:hover,
+      select:hover,
+      textarea:hover {
         border-color: var(--border-strong);
       }
       .seg-option:hover:not(:has(:checked)) {
@@ -967,6 +1041,9 @@
       .field.span-2 {
         grid-column: span 1;
       }
+      .segmented.cols-3 {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1045,16 +1122,27 @@
             <input type="file" id="source-archive-input" class="sr-only-input" accept=".cbz,.zip">
           </div>
           <div class="field span-2">
-            <label class="field-label" for="source-uri">Chapter folder, series directory, or OPDS URI</label>
-            <input
-              type="text"
-              id="source-uri"
-              name="source"
-              class="mono"
-              placeholder="C:\Manhwa\SoloLeveling\ch01  or  opds://..."
-              required
-            >
+            <label class="field-label" for="source-uri">Chapter folder, series directory, .cbz/.zip, or OPDS URI</label>
+            <div class="input-row">
+              <input
+                type="text"
+                id="source-uri"
+                name="source"
+                class="mono"
+                placeholder="C:\Manhwa\SoloLeveling\ch01  or  SeriesPack.zip"
+                required
+              >
+              <button type="button" id="inspect-source-btn">Inspect</button>
+            </div>
             <div id="archive-status" class="inline-note" hidden></div>
+            <div id="chapter-range-wrap" class="range-row" hidden>
+              <span class="field-label" style="margin:0;">Chapters</span>
+              <input type="number" id="chapter-start" min="1" value="1" aria-label="First chapter">
+              <span class="inline-note" style="margin:0;">to</span>
+              <input type="number" id="chapter-end" min="1" value="1" aria-label="Last chapter">
+              <button type="button" class="compact ghost" id="range-ch1-btn">Ch 1 only</button>
+              <button type="button" class="compact ghost" id="range-all-btn">All</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1130,15 +1218,55 @@
         <div class="field-grid">
           <div class="field span-2">
             <span class="field-label">Script source</span>
-            <div class="segmented" role="radiogroup" aria-label="Script source">
+            <div class="segmented cols-3" role="radiogroup" aria-label="Script source">
               <label class="seg-option">
                 <input type="radio" name="script_mode" value="gemini" checked>
-                Auto-generate via Gemini
+                Gemini API
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="script_mode" value="prompt">
+                Recap Prompt (No Key)
               </label>
               <label class="seg-option">
                 <input type="radio" name="script_mode" value="upload">
                 Upload beats.json
               </label>
+            </div>
+          </div>
+
+          <div class="field span-2" id="script-prompt-wrap" hidden>
+            <div class="prompt-box">
+              <div class="prompt-actions">
+                <button type="button" id="prep-prompt-btn">Generate Prompt &amp; Contact Sheets</button>
+                <span id="prep-prompt-status" class="inline-note" style="margin:0;">Slices selected chapter(s) with no API key required.</span>
+              </div>
+
+              <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
+                <div class="prompt-actions">
+                  <select id="prep-chapter-select" aria-label="Prepared chapter" style="max-width:240px;" hidden></select>
+                  <button type="button" class="compact" id="copy-prompt-btn">Copy Prompt</button>
+                  <button type="button" class="compact" id="open-sheets-btn">Open Contact Sheets</button>
+                  <span id="prep-chapter-meta" class="estimate-meta"></span>
+                </div>
+                <details class="disclosure" style="margin-top:0; padding-top:6px;">
+                  <summary>Preview director_prompt.txt</summary>
+                  <textarea id="prep-prompt-text" class="code-input" readonly rows="5" style="margin-top:8px;"></textarea>
+                </details>
+              </div>
+
+              <div class="field" style="margin-top:4px;">
+                <label class="field-label" for="paste-script-json">Paste JSON returned by Gemini / ChatGPT / Claude (supports single object or multi-chapter array)</label>
+                <textarea
+                  id="paste-script-json"
+                  class="code-input"
+                  rows="4"
+                  placeholder='{"series_title": "...", "chapter_id": "...", "beats": [...]}'
+                ></textarea>
+              </div>
+              <div class="prompt-actions">
+                <button type="button" class="compact" id="save-pasted-script-btn">Validate &amp; Use Script</button>
+                <span id="pasted-script-status" class="inline-note mono" style="margin:0;">No script validated yet</span>
+              </div>
             </div>
           </div>
 
@@ -1170,6 +1298,21 @@
             <select id="tts-voice" name="tts_voice">
               <option value="">Loading voices…</option>
             </select>
+          </div>
+
+          <div class="field span-2" id="tts-model-wrap" hidden>
+            <label class="field-label" for="tts-model">ElevenLabs model</label>
+            <select id="tts-model" name="tts_model">
+              <option value="eleven_flash_v2_5" selected>Flash v2.5 (0.5 credits/char · 50% cheaper)</option>
+              <option value="eleven_multilingual_v2">Multilingual v2 (1.0 credit/char · Max expressiveness)</option>
+            </select>
+          </div>
+
+          <div class="field span-2" id="elevenlabs-estimate-wrap" hidden>
+            <div class="estimate-strip" role="status" aria-live="polite">
+              <span id="elevenlabs-estimate-main">Estimated credits: —</span>
+              <span class="estimate-meta" id="elevenlabs-estimate-sub">Based on typical 1,500–2,000 chars/chapter</span>
+            </div>
           </div>
 
           <div class="field span-2">
@@ -1327,6 +1470,9 @@
         uploadedScriptPath: null,
         uploadedAudioPath: null,
         uploadedBgmPath: null,
+        inspectedChapterCount: 0,
+        preppedChapters: [],
+        scriptEstimate: null,
       };
 
       const el = (id) => document.getElementById(id);
@@ -1591,6 +1737,7 @@
           el("source-type").value = "archive";
           note.dataset.tone = "ok";
           note.textContent = `Loaded archive: ${out.filename}`;
+          await inspectCurrentSource();
         } catch (err) {
           note.dataset.tone = "error";
           note.textContent = err.message;
@@ -1598,13 +1745,244 @@
         e.target.value = "";
       });
 
-      // Script mode toggle & upload
-      for (const radio of document.querySelectorAll('input[name="script_mode"]')) {
-        radio.addEventListener("change", () => {
-          const isUpload = radio.value === "upload" && radio.checked;
-          el("script-upload-wrap").hidden = !isUpload;
-        });
+      function getSelectedChapterRange() {
+        const wrap = el("chapter-range-wrap");
+        if (wrap.hidden) return { chapter_start: null, chapter_end: null, count: Math.max(1, state.inspectedChapterCount || 1) };
+        const start = Math.max(1, parseInt(el("chapter-start").value, 10) || 1);
+        const endRaw = parseInt(el("chapter-end").value, 10) || start;
+        const end = Math.max(start, endRaw);
+        return { chapter_start: start, chapter_end: end, count: end - start + 1 };
       }
+
+      function updateElevenLabsEstimate() {
+        const isEL = el("tts-provider").value === "elevenlabs";
+        el("tts-model-wrap").hidden = !isEL;
+        el("elevenlabs-estimate-wrap").hidden = !isEL;
+        if (!isEL) return;
+
+        const model = el("tts-model").value;
+        const isFlash = model === "eleven_flash_v2_5";
+        const main = el("elevenlabs-estimate-main");
+        const sub = el("elevenlabs-estimate-sub");
+
+        if (state.scriptEstimate) {
+          const e = state.scriptEstimate;
+          const activeCredits = isFlash ? e.elevenlabs_credits_flash_v2_5 : e.elevenlabs_credits_multilingual_v2;
+          const otherCredits = isFlash ? e.elevenlabs_credits_multilingual_v2 : e.elevenlabs_credits_flash_v2_5;
+          const otherLabel = isFlash ? "Multilingual v2" : "Flash v2.5";
+          main.innerHTML = "";
+          const strong = document.createElement("strong");
+          strong.textContent = `${activeCredits.toLocaleString()} credits`;
+          main.append(strong, ` (${e.characters.toLocaleString()} chars · ${e.words.toLocaleString()} words · ~${e.est_duration_min} min)`);
+          sub.textContent = `${otherLabel}: ${otherCredits.toLocaleString()} credits`;
+          return;
+        }
+
+        const chCount = getSelectedChapterRange().count;
+        const minChars = chCount * 1500;
+        const maxChars = chCount * 2000;
+        const mult = isFlash ? 0.5 : 1.0;
+        const minCred = Math.ceil(minChars * mult);
+        const maxCred = Math.ceil(maxChars * mult);
+        main.innerHTML = "";
+        const strong = document.createElement("strong");
+        strong.textContent = `~${minCred.toLocaleString()}–${maxCred.toLocaleString()} credits`;
+        main.append(strong, ` for ${chCount} ${chCount === 1 ? "chapter" : "chapters"}`);
+        sub.textContent = `Est. ${minChars.toLocaleString()}–${maxChars.toLocaleString()} chars (${isFlash ? "Flash v2.5: 0.5x" : "Multilingual v2: 1.0x"})`;
+      }
+
+      async function inspectCurrentSource() {
+        const src = el("source-uri").value.trim();
+        const note = el("archive-status");
+        if (!src) return;
+        note.hidden = false;
+        note.dataset.tone = "";
+        note.textContent = "Inspecting source…";
+        try {
+          const res = await fetch("/api/inspect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ source: src, source_id: el("source-type").value || null }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Inspect failed (${res.status})`);
+          state.inspectedChapterCount = data.chapter_count || 0;
+          if (data.source_id && !el("source-type").value) {
+            el("source-type").value = data.source_id;
+          }
+          note.dataset.tone = "ok";
+          note.textContent = `Found ${data.chapter_count} ${data.chapter_count === 1 ? "chapter" : "chapters"} via ${data.label}`;
+          const rangeWrap = el("chapter-range-wrap");
+          if (data.chapter_count > 1) {
+            rangeWrap.hidden = false;
+            el("chapter-start").max = String(data.chapter_count);
+            el("chapter-end").max = String(data.chapter_count);
+            el("chapter-start").value = "1";
+            el("chapter-end").value = String(data.chapter_count);
+            el("range-all-btn").textContent = `All ${data.chapter_count}`;
+          } else {
+            rangeWrap.hidden = true;
+          }
+          updateElevenLabsEstimate();
+        } catch (err) {
+          state.inspectedChapterCount = 0;
+          el("chapter-range-wrap").hidden = true;
+          note.dataset.tone = "error";
+          note.textContent = err.message;
+        }
+      }
+
+      el("inspect-source-btn").addEventListener("click", inspectCurrentSource);
+      el("range-ch1-btn").addEventListener("click", () => {
+        el("chapter-start").value = "1";
+        el("chapter-end").value = "1";
+        updateElevenLabsEstimate();
+      });
+      el("range-all-btn").addEventListener("click", () => {
+        el("chapter-start").value = "1";
+        el("chapter-end").value = String(Math.max(1, state.inspectedChapterCount || 1));
+        updateElevenLabsEstimate();
+      });
+      el("chapter-start").addEventListener("input", updateElevenLabsEstimate);
+      el("chapter-end").addEventListener("input", updateElevenLabsEstimate);
+      el("tts-model").addEventListener("change", updateElevenLabsEstimate);
+
+      // Script mode toggle, recap prompt workflow & upload
+      function syncScriptModePanels() {
+        const mode = document.querySelector('input[name="script_mode"]:checked')?.value || "gemini";
+        el("script-prompt-wrap").hidden = mode !== "prompt";
+        el("script-upload-wrap").hidden = mode !== "upload";
+      }
+      for (const radio of document.querySelectorAll('input[name="script_mode"]')) {
+        radio.addEventListener("change", syncScriptModePanels);
+      }
+
+      function showPreppedChapter(idx) {
+        const item = state.preppedChapters[idx];
+        if (!item) return;
+        el("prep-prompt-text").value = item.prompt_text || "";
+        el("prep-chapter-meta").textContent = `${item.panel_count} panels · ${item.sheet_count} contact sheets`;
+      }
+
+      el("prep-prompt-btn").addEventListener("click", async () => {
+        const source = el("source-uri").value.trim();
+        const status = el("prep-prompt-status");
+        if (!source) {
+          el("source-uri").focus();
+          status.dataset.tone = "error";
+          status.textContent = "Enter or upload a source path first.";
+          return;
+        }
+        const btn = el("prep-prompt-btn");
+        btn.disabled = true;
+        status.dataset.tone = "";
+        status.textContent = "Slicing panels and generating 4-up contact sheets…";
+        try {
+          const range = getSelectedChapterRange();
+          const res = await fetch("/api/prep-prompt", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              source,
+              source_id: el("source-type").value || null,
+              chapter_start: range.chapter_start,
+              chapter_end: range.chapter_end,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Prep prompt failed (${res.status})`);
+          state.preppedChapters = data.chapters || [];
+          const sel = el("prep-chapter-select");
+          sel.innerHTML = "";
+          state.preppedChapters.forEach((ch, i) => {
+            const opt = document.createElement("option");
+            opt.value = String(i);
+            opt.textContent = ch.chapter_id;
+            sel.appendChild(opt);
+          });
+          sel.hidden = state.preppedChapters.length <= 1;
+          el("prep-result-wrap").hidden = state.preppedChapters.length === 0;
+          if (state.preppedChapters.length > 0) showPreppedChapter(0);
+          status.dataset.tone = "ok";
+          status.textContent = `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets in any AI chat.`;
+        } catch (err) {
+          status.dataset.tone = "error";
+          status.textContent = err.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      el("prep-chapter-select").addEventListener("change", (e) => {
+        showPreppedChapter(parseInt(e.target.value, 10) || 0);
+      });
+
+      el("copy-prompt-btn").addEventListener("click", async () => {
+        const text = el("prep-prompt-text").value;
+        if (!text) return;
+        const btn = el("copy-prompt-btn");
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = "Copy Prompt"; }, 1600);
+        } catch {
+          el("prep-prompt-text").select();
+          document.execCommand("copy");
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = "Copy Prompt"; }, 1600);
+        }
+      });
+
+      el("open-sheets-btn").addEventListener("click", async () => {
+        const idx = parseInt(el("prep-chapter-select").value, 10) || 0;
+        const item = state.preppedChapters[idx];
+        if (!item?.sheets_dir) return;
+        try {
+          await fetch("/api/open-folder", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: item.sheets_dir }),
+          });
+        } catch {
+          // Non-fatal
+        }
+      });
+
+      el("save-pasted-script-btn").addEventListener("click", async () => {
+        const raw = el("paste-script-json").value.trim();
+        const status = el("pasted-script-status");
+        if (!raw) {
+          status.dataset.tone = "error";
+          status.textContent = "Paste JSON first.";
+          return;
+        }
+        status.dataset.tone = "";
+        status.textContent = "Validating…";
+        try {
+          const res = await fetch("/api/save-script", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              raw_json: raw,
+              pronunciations: collectPronunciations(),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `Validation failed (${res.status})`);
+          state.uploadedScriptPath = data.path;
+          state.scriptEstimate = data.estimate || null;
+          status.dataset.tone = "ok";
+          status.textContent = `Ready · ${(data.chapter_ids || []).length} ch · ${data.estimate?.beats || 0} beats · ${(data.estimate?.characters || 0).toLocaleString()} chars`;
+          updateElevenLabsEstimate();
+        } catch (err) {
+          state.uploadedScriptPath = null;
+          state.scriptEstimate = null;
+          status.dataset.tone = "error";
+          status.textContent = err.message;
+          updateElevenLabsEstimate();
+        }
+      });
+
       el("script-upload-btn").addEventListener("click", () => el("script-file-input").click());
       el("script-file-input").addEventListener("change", async (e) => {
         const file = e.target.files?.[0];
@@ -1616,10 +1994,25 @@
           state.uploadedScriptPath = out.path;
           lbl.textContent = out.filename;
           lbl.dataset.tone = "ok";
+          const estRes = await fetch("/api/estimate-script", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              script_path: out.path,
+              pronunciations: collectPronunciations(),
+            }),
+          });
+          if (estRes.ok) {
+            const estData = await estRes.json();
+            state.scriptEstimate = estData.estimate || null;
+            updateElevenLabsEstimate();
+          }
         } catch (err) {
           state.uploadedScriptPath = null;
+          state.scriptEstimate = null;
           lbl.textContent = err.message;
           lbl.dataset.tone = "error";
+          updateElevenLabsEstimate();
         }
         e.target.value = "";
       });
@@ -1755,7 +2148,10 @@
       for (const node of document.querySelectorAll('input[name="mode"], input[name="quality"], #encoder-select')) {
         node.addEventListener("change", updatePresetSummary);
       }
-      el("tts-provider").addEventListener("change", (e) => loadVoices(e.target.value));
+      el("tts-provider").addEventListener("change", (e) => {
+        loadVoices(e.target.value);
+        updateElevenLabsEstimate();
+      });
 
       // SSE job submission & progress UI
       function closeStream() {
@@ -1830,6 +2226,15 @@
         }
 
         const scriptMode = document.querySelector('input[name="script_mode"]:checked')?.value;
+        if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
+          progStage.textContent = "Script required";
+          progMessage.dataset.tone = "error";
+          progMessage.textContent = scriptMode === "prompt"
+            ? "Paste and validate your beats.json in the Recap Prompt box before rendering."
+            : "Upload a beats.json file before rendering.";
+          return;
+        }
+        const range = getSelectedChapterRange();
         const payload = {
           source,
           source_id: el("source-type").value || null,
@@ -1842,7 +2247,10 @@
           resume: el("opt-resume").checked,
           tts_provider: el("tts-provider").value || "edge",
           tts_voice: el("tts-voice").value || null,
-          script_path: scriptMode === "upload" ? state.uploadedScriptPath : null,
+          tts_model: el("tts-provider").value === "elevenlabs" ? el("tts-model").value : null,
+          chapter_start: range.chapter_start,
+          chapter_end: range.chapter_end,
+          script_path: (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null,
           audio_path: state.uploadedAudioPath,
           bgm_path: state.uploadedBgmPath,
           pronunciations: collectPronunciations(),
@@ -1928,6 +2336,8 @@
 
       // Boot
       updatePresetSummary();
+      syncScriptModePanels();
+      updateElevenLabsEstimate();
       loadSources();
       loadVoices(el("tts-provider").value);
     })();

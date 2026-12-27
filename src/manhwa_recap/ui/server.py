@@ -24,10 +24,13 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from manhwa_recap.config import CACHE_DIR, load_env_keys, mask_secret, save_env_keys
-from manhwa_recap.models import RenderConfig
+from manhwa_recap.director import _extract_json_text, export_director_prompt
+from manhwa_recap.models import BeatSheet, RenderConfig
 from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent, run_pipeline
+from manhwa_recap.slicer import slice_chapter
 from manhwa_recap.sources import SourceRegistry
-from manhwa_recap.tts import list_voices
+from manhwa_recap.tts import estimate_tts_usage, list_voices
+from pydantic import ValidationError
 
 KNOWN_SECRET_KEYS: tuple[str, ...] = (
     "GEMINI_API_KEY",
@@ -69,6 +72,9 @@ class RenderRequest(BaseModel):
     pronunciations: dict[str, str] | None = None
     tts_provider: Literal["edge", "elevenlabs", "fish", "kokoro"] = "edge"
     tts_voice: str | None = None
+    tts_model: str | None = None
+    chapter_start: int | None = Field(default=None, ge=1)
+    chapter_end: int | None = Field(default=None, ge=1)
     whisper_model: str = "base.en"
     encoder: Literal["auto", "qsv", "x264"] = "auto"
     renderer: Literal["auto", "gl", "cpu"] = "auto"
@@ -85,6 +91,36 @@ class OpenFolderRequest(BaseModel):
 
     path: str | None = None
     job_id: str | None = None
+
+
+class InspectRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/inspect``."""
+
+    source: str
+    source_id: str | None = None
+
+
+class PrepPromptRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/prep-prompt``."""
+
+    source: str
+    source_id: str | None = None
+    chapter_start: int | None = Field(default=None, ge=1)
+    chapter_end: int | None = Field(default=None, ge=1)
+
+
+class SaveScriptRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/save-script``."""
+
+    raw_json: str
+    pronunciations: dict[str, str] | None = None
+
+
+class EstimateScriptRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/estimate-script``."""
+
+    script_path: str
+    pronunciations: dict[str, str] | None = None
 
 
 @dataclass
@@ -117,6 +153,32 @@ def _upload_root() -> Path:
     root = Path(override).expanduser() if override else (CACHE_DIR / "uploads")
     root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
+
+
+def _prep_root() -> Path:
+    override = os.environ.get("MANHWA_RECAP_PREP_DIR", "").strip()
+    root = Path(override).expanduser() if override else (CACHE_DIR / "prep_prompts")
+    root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
+
+
+def _parse_beat_sheets_payload(parsed: Any) -> list[BeatSheet]:
+    if isinstance(parsed, dict):
+        return [BeatSheet.model_validate(parsed)]
+    if isinstance(parsed, list) and parsed:
+        return [BeatSheet.model_validate(item) for item in parsed]
+    raise ValueError("JSON must be a BeatSheet object or a non-empty array of BeatSheet objects.")
+
+
+def _clean_pronunciations(raw: dict[str, str] | None) -> dict[str, str] | None:
+    if not raw:
+        return None
+    cleaned = {
+        str(k).strip(): str(v).strip()
+        for k, v in raw.items()
+        if str(k).strip() and str(v).strip()
+    }
+    return cleaned or None
 
 
 def _masked_settings_payload() -> dict[str, dict[str, Any]]:
@@ -454,6 +516,145 @@ def create_app() -> FastAPI:
             "kind": resolved_kind,
         }
 
+    @app.post("/api/inspect")
+    def inspect_source(req: InspectRequest) -> dict[str, Any]:
+        src_uri = req.source.strip()
+        if not src_uri:
+            raise HTTPException(status_code=400, detail="Source path or URI is required.")
+        try:
+            registry = SourceRegistry()
+            registry.load_plugins()
+            resolved = registry.resolve(src_uri, source_id=req.source_id or None)
+            chapters = resolved.list_chapters(src_uri)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "source_id": resolved.id,
+            "label": resolved.label,
+            "chapter_count": len(chapters),
+            "chapters": [
+                {"index": idx, "id": ch.id, "title": ch.title}
+                for idx, ch in enumerate(chapters, start=1)
+            ],
+        }
+
+    @app.post("/api/prep-prompt")
+    def prep_prompt(req: PrepPromptRequest) -> dict[str, Any]:
+        src_uri = req.source.strip()
+        if not src_uri:
+            raise HTTPException(status_code=400, detail="Source path or URI is required.")
+        try:
+            registry = SourceRegistry()
+            registry.load_plugins()
+            resolved = registry.resolve(src_uri, source_id=req.source_id or None)
+            chapters = resolved.list_chapters(src_uri)
+            if not chapters:
+                raise ValueError(f"No chapters found for source: {src_uri!r}")
+            if req.chapter_start is not None or req.chapter_end is not None:
+                start_idx = max(1, int(req.chapter_start or 1)) - 1
+                end_idx = min(len(chapters), int(req.chapter_end or len(chapters)))
+                chapters = chapters[start_idx:end_idx]
+                if not chapters:
+                    raise ValueError(
+                        f"Chapter range {req.chapter_start or 1}-{req.chapter_end or 'end'} matched 0 chapters."
+                    )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        out_dir = _prep_root() / f"prep_{uuid.uuid4().hex[:10]}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        src_path = Path(src_uri).expanduser()
+        series_ctx = ""
+        if src_path.is_dir() and (src_path / "series_context.md").is_file():
+            series_ctx = (src_path / "series_context.md").read_text(encoding="utf-8")
+
+        results: list[dict[str, Any]] = []
+        used_slugs: set[str] = set()
+        for ch in chapters:
+            base_slug = _SAFE_STEM_RE.sub("_", ch.id.strip()).strip("._-") or "chapter"
+            slug = base_slug
+            n = 2
+            while slug in used_slugs:
+                slug = f"{base_slug}_{n}"
+                n += 1
+            used_slugs.add(slug)
+
+            try:
+                ch_dir = resolved.fetch_chapter(ch, out_dir / "raw" / slug)
+                sliced_dir = out_dir / slug
+                manifest = slice_chapter(ch_dir, sliced_dir, chapter_id=ch.id)
+                prompt_path = export_director_prompt(manifest, sliced_dir, series_context=series_ctx)
+                prompt_text = prompt_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Failed preparing prompt for chapter '{ch.id}': {exc}",
+                ) from exc
+
+            results.append(
+                {
+                    "chapter_id": ch.id,
+                    "panel_count": len(manifest.panels),
+                    "sheet_count": len(manifest.sheets),
+                    "sheets_dir": str((sliced_dir / "sheets").resolve()),
+                    "prompt_path": str(prompt_path.resolve()),
+                    "prompt_text": prompt_text,
+                }
+            )
+
+        return {"out_dir": str(out_dir.resolve()), "chapters": results}
+
+    @app.post("/api/save-script")
+    def save_script(req: SaveScriptRequest) -> dict[str, Any]:
+        raw = req.raw_json.strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Paste a valid JSON beat sheet first.")
+        json_text = _extract_json_text(raw)
+        try:
+            parsed = json.loads(json_text)
+            sheets = _parse_beat_sheets_payload(parsed)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid JSON: {exc.msg} (line {exc.lineno}, col {exc.colno}).",
+            ) from exc
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid BeatSheet JSON: {exc}") from exc
+
+        upload_dir = _upload_root()
+        filename = f"pasted_{uuid.uuid4().hex[:10]}_beats.json"
+        dest = (upload_dir / filename).resolve()
+        payload_obj: Any = sheets[0].model_dump() if len(sheets) == 1 else [s.model_dump() for s in sheets]
+        dest.write_text(json.dumps(payload_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+        est = estimate_tts_usage(sheets, pronunciations=_clean_pronunciations(req.pronunciations))
+        return {
+            "path": str(dest),
+            "filename": filename,
+            "chapter_ids": [s.chapter_id for s in sheets],
+            "estimate": est,
+        }
+
+    @app.post("/api/estimate-script")
+    def estimate_script(req: EstimateScriptRequest) -> dict[str, Any]:
+        raw_path = req.script_path.strip()
+        if not raw_path or "\x00" in raw_path:
+            raise HTTPException(status_code=400, detail="Invalid script path.")
+        if ".." in raw_path.replace("\\", "/").split("/"):
+            raise HTTPException(status_code=400, detail="Path traversal is not allowed.")
+        target = Path(raw_path).expanduser().resolve()
+        if not target.is_file() or target.suffix.lower() != ".json":
+            raise HTTPException(status_code=404, detail=f"Script JSON file not found: {target}")
+        try:
+            parsed = json.loads(target.read_text(encoding="utf-8"))
+            sheets = _parse_beat_sheets_payload(parsed)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Could not parse script JSON: {exc}") from exc
+        est = estimate_tts_usage(sheets, pronunciations=_clean_pronunciations(req.pronunciations))
+        return {
+            "chapter_ids": [s.chapter_id for s in sheets],
+            "estimate": est,
+        }
+
     @app.post("/api/render", status_code=202)
     def start_render(req: RenderRequest) -> dict[str, str]:
         source = req.source.strip()
@@ -487,6 +688,9 @@ def create_app() -> FastAPI:
             pronunciations_path=pron_path or None,
             tts_provider=req.tts_provider,
             tts_voice=req.tts_voice or None,
+            tts_model=req.tts_model or None,
+            chapter_start=req.chapter_start,
+            chapter_end=req.chapter_end,
             whisper_model=req.whisper_model,
             encoder=req.encoder,
             renderer=req.renderer,

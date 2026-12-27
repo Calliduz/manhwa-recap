@@ -200,6 +200,39 @@ def _resolve_script_path_for_chapter(
     raise FileNotFoundError(f"Script path not found: {sp}")
 
 
+def _load_beat_sheet_from_script_path(
+    script_path_str: str,
+    chapter_id: str,
+    total_chapters: int,
+    chapter_index: int,
+) -> BeatSheet | None:
+    sp = Path(script_path_str).expanduser()
+    if sp.is_dir():
+        for cand in (sp / f"{chapter_id}.json", sp / chapter_id / "beats.json"):
+            if cand.is_file():
+                return BeatSheet.model_validate_json(cand.read_text(encoding="utf-8"))
+        return None
+    if sp.is_file():
+        parsed = json.loads(sp.read_text(encoding="utf-8"))
+        if isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, dict) and item.get("chapter_id") == chapter_id:
+                    return BeatSheet.model_validate(item)
+            if chapter_index < len(parsed):
+                return BeatSheet.model_validate(parsed[chapter_index])
+            return None
+        if isinstance(parsed, dict):
+            if (
+                total_chapters == 1
+                or parsed.get("chapter_id") == chapter_id
+                or chapter_index == 0
+            ):
+                return BeatSheet.model_validate(parsed)
+            return None
+        raise ValueError(f"Script JSON must be a BeatSheet object or array: {sp}")
+    raise FileNotFoundError(f"Script path not found: {sp}")
+
+
 def _obtain_beat_sheet(
     *,
     cfg: RenderConfig,
@@ -216,12 +249,10 @@ def _obtain_beat_sheet(
     beat_sheet: BeatSheet | None = None
 
     if cfg.script_path:
-        script_file = _resolve_script_path_for_chapter(
+        beat_sheet = _load_beat_sheet_from_script_path(
             cfg.script_path, manifest.chapter_id, total_chapters, chapter_index
         )
-        if script_file is not None:
-            beat_sheet = BeatSheet.model_validate_json(script_file.read_text(encoding="utf-8"))
-        elif total_chapters > 1:
+        if beat_sheet is None and total_chapters > 1:
             raise FileNotFoundError(
                 f"No beat sheet found for chapter '{manifest.chapter_id}' inside {cfg.script_path}."
             )
@@ -555,6 +586,7 @@ def _prepare_tts_chapter_audio(
         voice=cfg.tts_voice,
         pronunciations=pronunciations,
         api_keys=env_keys,
+        model=cfg.tts_model,
     )
     synth_by_id = {sb.beat_id: sb for sb in synthesized}
 
@@ -712,6 +744,14 @@ def run_pipeline(
     chapters = source.list_chapters(cfg.source)
     if not chapters:
         raise ValueError(f"No chapters found for source: {cfg.source!r}")
+    if cfg.chapter_start is not None or cfg.chapter_end is not None:
+        start_idx = max(1, int(cfg.chapter_start or 1)) - 1
+        end_idx = min(len(chapters), int(cfg.chapter_end or len(chapters)))
+        chapters = chapters[start_idx:end_idx]
+        if not chapters:
+            raise ValueError(
+                f"Chapter range {cfg.chapter_start or 1}-{cfg.chapter_end or 'end'} matched 0 chapters."
+            )
 
     out_mp4 = _resolve_output_path(cfg, chapters[0].id)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)

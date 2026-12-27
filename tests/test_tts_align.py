@@ -574,3 +574,55 @@ def test_synthesize_chapter_kokoro_reuses_single_instance(
     assert len(res) == 2
     assert init_count["n"] == 1
 
+
+def test_synthesize_chapter_elevenlabs_model_and_cache_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from manhwa_recap.tts import estimate_tts_usage
+
+    wav_bytes = _make_wav_bytes(tone_s=0.40, lead_silence_s=0.0, trail_silence_s=0.0)
+    b64_audio = base64.b64encode(wav_bytes).decode("ascii")
+    posted: list[dict[str, Any]] = []
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self) -> Any:
+            return {"audio_base64": b64_audio, "alignment": None}
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> FakeResp:
+        posted.append(json)
+        return FakeResp()
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[Beat(id="b01", panels=["p1"], text="[intense] Hello Pyo.", mood="action")],
+    )
+    cache = tmp_path / "el_cache"
+    res_default = synthesize_chapter(
+        bs, cache, provider="elevenlabs", api_keys={"ELEVENLABS_API_KEY": "k"}
+    )
+    res_flash = synthesize_chapter(
+        bs,
+        cache,
+        provider="elevenlabs",
+        model="eleven_flash_v2_5",
+        api_keys={"ELEVENLABS_API_KEY": "k"},
+    )
+    assert posted[0]["model_id"] == "eleven_multilingual_v2"
+    assert posted[1]["model_id"] == "eleven_flash_v2_5"
+    assert res_default[0].audio_path != res_flash[0].audio_path
+
+    est = estimate_tts_usage([bs], pronunciations={"Pyo": "Pyoh"})
+    # "Hello Pyoh." => 11 chars, display "Hello Pyo." => 2 words
+    assert est["chapters"] == 1
+    assert est["beats"] == 1
+    assert est["characters"] == 11
+    assert est["words"] == 2
+    assert est["elevenlabs_credits_multilingual_v2"] == 11
+    assert est["elevenlabs_credits_flash_v2_5"] == 6
+

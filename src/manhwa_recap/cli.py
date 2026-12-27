@@ -58,6 +58,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="TTS provider (default: edge).",
     )
     p_render.add_argument("--voice", dest="tts_voice", default=None, help="TTS voice ID.")
+    p_render.add_argument("--tts-model", dest="tts_model", default=None, help="Optional TTS model ID (e.g. eleven_flash_v2_5).")
+    p_render.add_argument("--chapter-start", dest="chapter_start", type=int, default=None, help="First chapter to include (1-indexed).")
+    p_render.add_argument("--chapter-end", dest="chapter_end", type=int, default=None, help="Last chapter to include (1-indexed).")
     p_render.add_argument("--whisper-model", default="base.en", help="faster-whisper model for BYO audio.")
     p_render.add_argument(
         "--encoder",
@@ -91,6 +94,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("source", help="Chapter folder, series folder, .cbz/.zip, or OPDS URI.")
     p_prep.add_argument("--source-id", default=None, help="Explicit ChapterSource plugin id.")
     p_prep.add_argument("--out-dir", default=None, help="Output directory for sheets and prompt.")
+    p_prep.add_argument("--chapter-start", dest="chapter_start", type=int, default=None, help="First chapter to include (1-indexed).")
+    p_prep.add_argument("--chapter-end", dest="chapter_end", type=int, default=None, help="Last chapter to include (1-indexed).")
 
     # sources
     sub.add_parser("sources", help="List available built-in and plugin chapter sources.")
@@ -147,6 +152,16 @@ def main(argv: list[str] | None = None) -> int:
             if not chapters:
                 print(f"Error: no chapters found for {args.source}", file=sys.stderr)
                 return 1
+            if args.chapter_start is not None or args.chapter_end is not None:
+                start_idx = max(1, int(args.chapter_start or 1)) - 1
+                end_idx = min(len(chapters), int(args.chapter_end or len(chapters)))
+                chapters = chapters[start_idx:end_idx]
+                if not chapters:
+                    print(
+                        f"Error: chapter range {args.chapter_start or 1}-{args.chapter_end or 'end'} matched 0 chapters",
+                        file=sys.stderr,
+                    )
+                    return 1
             base_out = (
                 Path(args.out_dir).expanduser().resolve()
                 if args.out_dir
@@ -188,6 +203,9 @@ def main(argv: list[str] | None = None) -> int:
                 pronunciations_path=args.pronunciations_path,
                 tts_provider=args.tts_provider,
                 tts_voice=args.tts_voice,
+                tts_model=args.tts_model,
+                chapter_start=args.chapter_start,
+                chapter_end=args.chapter_end,
                 whisper_model=args.whisper_model,
                 encoder=args.encoder,
                 renderer=args.renderer,
