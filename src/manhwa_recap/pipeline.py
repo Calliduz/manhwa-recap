@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from manhwa_recap.align import align_byo_audio, build_timeline
-from manhwa_recap.audio import load_and_loop_bgm, master_audio_mix
+from manhwa_recap.audio import filter_sfx_events, load_and_loop_bgm, master_audio_mix
 from manhwa_recap.captions import (
     CaptionRenderer,
     chunk_captions,
@@ -42,6 +42,7 @@ from manhwa_recap.encoder import (
 from manhwa_recap.framing import (
     build_stacked_strip,
     classify_framing,
+    estimate_subject_focus,
     group_stacked_short_panels,
     scaled_gutter,
 )
@@ -376,6 +377,69 @@ def _load_cinematic_layers_for_panel(
     return depth_img, fg_bgra, bg_bgr, bubble_img
 
 
+def _choose_transition_style(
+    prev_seg: TimelineSegment | None,
+    cur_seg: TimelineSegment,
+) -> str:
+    """Select mood/SFX-matched transition style for entering ``cur_seg``."""
+    _ = prev_seg
+    if "whoosh" in cur_seg.sfx:
+        return "wipe_up" if cur_seg.camera in ("pan_down", "pan_up") else "wipe_left"
+    if (
+        cur_seg.mood == "action"
+        or "impact" in cur_seg.sfx
+        or "slash" in cur_seg.sfx
+    ):
+        return "cut"
+    return "dissolve"
+
+
+def _blend_transition_frame(
+    prev_frame: np.ndarray,
+    cur_frame: np.ndarray,
+    local_i: int,
+    overlap_in: int,
+    style: str,
+) -> np.ndarray:
+    """Composite one transition overlap frame without ghosting action cuts."""
+    if style == "cut":
+        return cur_frame
+
+    t = (local_i + 1) / float(overlap_in + 1)
+    if style == "wipe_left":
+        u = 1.0 - (1.0 - t) ** 3
+        h, w = cur_frame.shape[:2]
+        dx = max(0, min(w, int(round(u * w))))
+        out = np.empty_like(cur_frame)
+        if dx < w:
+            out[:, : w - dx] = prev_frame[:, dx:]
+        if dx > 0:
+            out[:, w - dx :] = cur_frame[:, :dx]
+        # Subtle motion crossfade softens hard edge without slideshow ghosting.
+        blended = out.astype(np.float32) * 0.85 + cur_frame.astype(np.float32) * 0.15
+        return np.clip(blended, 0, 255).astype(np.uint8)
+
+    if style == "wipe_up":
+        u = 1.0 - (1.0 - t) ** 3
+        h, _w = cur_frame.shape[:2]
+        dy = max(0, min(h, int(round(u * h))))
+        out = np.empty_like(cur_frame)
+        if dy < h:
+            out[: h - dy, :] = prev_frame[dy:, :]
+        if dy > 0:
+            out[h - dy :, :] = cur_frame[:dy, :]
+        blended = out.astype(np.float32) * 0.85 + cur_frame.astype(np.float32) * 0.15
+        return np.clip(blended, 0, 255).astype(np.uint8)
+
+    # Smoothstep dissolve for calm/somber/reveal transitions.
+    alpha = t * t * (3.0 - 2.0 * t)
+    blended = (
+        prev_frame.astype(np.float32) * (1.0 - alpha)
+        + cur_frame.astype(np.float32) * alpha
+    )
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
 def _render_chapter_segment(
     *,
     cfg: RenderConfig,
@@ -415,8 +479,14 @@ def _render_chapter_segment(
     last_raw_frame: np.ndarray | None = None
     last_skip_caption = False
     tail_frames: list[np.ndarray] = []
+    prev_lead_seg: TimelineSegment | None = None
 
-    def _write_out(raw_frame_rgb: np.ndarray, skip_caption: bool) -> None:
+    def _write_out(
+        raw_frame_rgb: np.ndarray,
+        skip_caption: bool,
+        *,
+        keep_raw: bool = True,
+    ) -> None:
         nonlocal written, last_raw_frame, last_skip_caption
         if written >= total_frames:
             return
@@ -425,12 +495,14 @@ def _render_chapter_segment(
                 raw_frame_rgb,
                 time_s=written / float(cfg.fps),
                 karaoke=cfg.karaoke,
+                in_place=not keep_raw,
             )
         else:
             out_frame = raw_frame_rgb
         writer.write_frame(out_frame)
-        last_raw_frame = raw_frame_rgb
-        last_skip_caption = skip_caption
+        if keep_raw:
+            last_raw_frame = raw_frame_rgb
+            last_skip_caption = skip_caption
         written += 1
 
     try:
@@ -465,6 +537,7 @@ def _render_chapter_segment(
                 is_card = False
                 camera = "pan_down"
                 vfx_name = "none"
+                subj_x, subj_y = (0.5, 0.45)
             else:
                 if not lead_seg.panel_path:
                     raise FileNotFoundError(f"Panel '{lead_seg.panel_id}' has no image path in manifest.")
@@ -480,6 +553,13 @@ def _render_chapter_segment(
                     )
                 else:
                     depth_img = fg_bgra = bg_bgr = bubble_img = None
+                if is_card:
+                    subj_x, subj_y = (0.5, 0.45)
+                else:
+                    fg_mask_arr = fg_bgra[..., 3] if fg_bgra is not None else None
+                    subj_x, subj_y = estimate_subject_focus(panel_bgr, fg_mask=fg_mask_arr)
+
+            trans_style = _choose_transition_style(prev_lead_seg, lead_seg)
 
             # Cross-dissolve overlap with previous group's held tail buffer.
             overlap_in = min(len(tail_frames), n_frames)
@@ -520,20 +600,24 @@ def _render_chapter_segment(
                     impact_guard=impact_guard,
                     is_card=is_card,
                     input_is_bgr=True,
+                    subject_x=subj_x,
+                    subject_y=subj_y,
                 )
 
                 if local_i < overlap_in:
-                    alpha = (local_i + 1) / float(overlap_in + 1)
-                    blended = (
-                        prev_tail[local_i].astype(np.float32) * (1.0 - alpha)
-                        + frame_rgb.astype(np.float32) * alpha
+                    frame_rgb = _blend_transition_frame(
+                        prev_tail[local_i],
+                        frame_rgb,
+                        local_i,
+                        overlap_in,
+                        trans_style,
                     )
-                    frame_rgb = np.clip(blended, 0, 255).astype(np.uint8)
 
                 if local_i >= n_frames - overlap_out:
                     new_tail.append(frame_rgb)
                 else:
-                    _write_out(frame_rgb, skip_caption=skip_caption)
+                    is_group_last_written = local_i == (n_frames - overlap_out - 1)
+                    _write_out(frame_rgb, skip_caption=skip_caption, keep_raw=is_group_last_written)
 
             tail_frames = new_tail
             emit(
@@ -547,7 +631,10 @@ def _render_chapter_segment(
                 )
             )
 
-            # Release per-group image buffers promptly to respect streaming RAM limits.
+            # Release per-group GPU textures and image buffers promptly to respect RAM/VRAM limits.
+            prev_lead_seg = lead_seg
+            if hasattr(renderer, "clear_cache"):
+                renderer.clear_cache()
             del panel_bgr, depth_img, fg_bgra, bg_bgr, bubble_img
 
         # Flush any remaining tail buffer frames after the final group.
@@ -720,6 +807,14 @@ def _prepare_byo_multi_chapter_audio(
     return output
 
 
+def _needs_director_assets(cfg: RenderConfig, director_dir: Path) -> bool:
+    if cfg.script_path:
+        return False
+    if cfg.resume and (director_dir / "beats.json").is_file():
+        return False
+    return True
+
+
 def run_pipeline(
     cfg: RenderConfig,
     progress_cb: Callable[[ProgressEvent], None] | None = None,
@@ -792,7 +887,12 @@ def run_pipeline(
         for idx, (ch_ref, slug) in enumerate(zip(chapters, chapter_slugs)):
             _check_cancel(cancel_event)
             ch_input = source.fetch_chapter(ch_ref, raw_root / slug)
-            manifest = slice_chapter(ch_input, sliced_root / slug, chapter_id=ch_ref.id)
+            manifest = slice_chapter(
+                ch_input,
+                sliced_root / slug,
+                chapter_id=ch_ref.id,
+                build_director_assets=_needs_director_assets(cfg, director_root / slug),
+            )
             cached_manifests[ch_ref.id] = manifest
             bs = _obtain_beat_sheet(
                 cfg=cfg,
@@ -902,7 +1002,12 @@ def run_pipeline(
             manifest = cached_manifests[ch_ref.id]
         else:
             ch_input = source.fetch_chapter(ch_ref, raw_root / slug)
-            manifest = slice_chapter(ch_input, sliced_root / slug, chapter_id=ch_ref.id)
+            manifest = slice_chapter(
+                ch_input,
+                sliced_root / slug,
+                chapter_id=ch_ref.id,
+                build_director_assets=_needs_director_assets(cfg, director_root / slug),
+            )
 
         _check_cancel(cancel_event)
 
@@ -1078,8 +1183,14 @@ def run_pipeline(
     dominant_series_mood = mood_votes.most_common(1)[0][0] if mood_votes else "tense"
     bgm_path = Path(cfg.bgm_path).expanduser() if cfg.bgm_path else None
     bgm_stereo = load_and_loop_bgm(bgm_path, total_dur_s, mood=dominant_series_mood, sr=SAMPLE_RATE)
-    sfx_to_mix = all_sfx if cfg.mode == "cinematic" else [(t, c) for t, c in all_sfx if c != "slash"]
-    mixed_audio = master_audio_mix(voice_master, bgm_stereo, sfx_to_mix, sr=SAMPLE_RATE)
+    sfx_to_mix = filter_sfx_events(all_sfx, mode=cfg.mode)
+    mixed_audio = master_audio_mix(
+        voice_master,
+        bgm_stereo,
+        sfx_to_mix,
+        sr=SAMPLE_RATE,
+        normalize_voice=True,
+    )
 
     concat_segments_mux_audio(segment_paths, mixed_audio, out_mp4, sr=SAMPLE_RATE, faststart=True)
 

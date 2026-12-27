@@ -85,6 +85,10 @@ def test_downstream_models_and_literal_validation():
 
     ov = PanelOverride(camera="punch_in", vfx="crimson_eye", sfx=["impact"])
     assert ov.camera == "punch_in"
+    ov_legacy = PanelOverride(sfx=["riser", "impact"])
+    assert ov_legacy.sfx == ["impact"]
+    beat_legacy = Beat(id="b_leg", panels=["001_01"], text="Hi", mood="calm", sfx=["riser", "whoosh"])
+    assert beat_legacy.sfx == ["whoosh"]
     with pytest.raises(ValueError):
         PanelOverride(camera="spin_wildly")
     with pytest.raises(ValueError):

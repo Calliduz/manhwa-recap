@@ -9,6 +9,7 @@ from email.policy import default as email_default_policy
 import json
 import os
 from pathlib import Path, PurePosixPath
+import queue
 import re
 import subprocess
 import sys
@@ -64,6 +65,7 @@ class RenderRequest(BaseModel):
     """JSON payload accepted by ``POST /api/render``."""
 
     source: str
+    label: str | None = None
     source_id: str | None = None
     output: str | None = None
     work_dir: str | None = None
@@ -91,6 +93,15 @@ class RenderRequest(BaseModel):
     resume: bool = False
 
 
+class BulkRenderRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/render/bulk``."""
+
+    items: list[RenderRequest] | None = None
+    base: RenderRequest | None = None
+    chapters_per_job: int = Field(default=1, ge=1)
+    output_dir: str | None = None
+
+
 class OpenFolderRequest(BaseModel):
     """JSON payload accepted by ``POST /api/open-folder``."""
 
@@ -108,7 +119,8 @@ class InspectRequest(BaseModel):
 class PrepPromptRequest(BaseModel):
     """JSON payload accepted by ``POST /api/prep-prompt``."""
 
-    source: str
+    source: str = ""
+    sources: list[str] | None = None
     source_id: str | None = None
     chapter_start: int | None = Field(default=None, ge=1)
     chapter_end: int | None = Field(default=None, ge=1)
@@ -130,27 +142,124 @@ class EstimateScriptRequest(BaseModel):
 
 @dataclass
 class RenderJob:
-    """Thread-safe state container for a background pipeline run."""
+    """Thread-safe state container for a queued or running pipeline job."""
 
     job_id: str
+    label: str = ""
+    source: str = ""
+    mode: str = "recap"
+    fast: bool = False
+    chapter_start: int | None = None
+    chapter_end: int | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     status: str = "queued"
+    stage: str = "queued"
+    message: str = "Waiting in queue..."
+    current: int = 0
+    total: int = 0
+    chapter_id: str = ""
+    elapsed_s: float = 0.0
+    eta_s: float | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     output_path: Path | None = None
     error: str | None = None
+    created_at: float = field(default_factory=time.time)
     started_at: float = field(default_factory=time.monotonic)
+    finished_at: float | None = None
     done: bool = False
 
     def push_event(self, payload: dict[str, Any], *, terminal: bool = False) -> None:
         with self.lock:
             self.events.append(payload)
+            if "stage" in payload:
+                self.stage = str(payload["stage"])
+            if "message" in payload:
+                self.message = str(payload["message"])
+            if "current" in payload:
+                self.current = int(payload["current"])
+            if "total" in payload:
+                self.total = int(payload["total"])
+            if "chapter_id" in payload:
+                self.chapter_id = str(payload["chapter_id"])
+            if "elapsed_s" in payload:
+                self.elapsed_s = float(payload["elapsed_s"])
+            if "eta_s" in payload:
+                self.eta_s = payload["eta_s"]
+            if payload.get("status"):
+                self.status = str(payload["status"])
+            if payload.get("output_path"):
+                self.output_path = Path(str(payload["output_path"])).resolve()
+            if payload.get("error") is not None:
+                self.error = payload["error"]
             if terminal:
                 self.done = True
+                if self.finished_at is None:
+                    self.finished_at = time.time()
 
     def snapshot_from(self, cursor: int) -> tuple[list[dict[str, Any]], bool]:
         with self.lock:
             return list(self.events[cursor:]), self.done
+
+    def summary(self, queue_position: int | None = None) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "job_id": self.job_id,
+                "label": self.label or self.job_id,
+                "source": self.source,
+                "mode": self.mode,
+                "fast": self.fast,
+                "chapter_start": self.chapter_start,
+                "chapter_end": self.chapter_end,
+                "status": self.status,
+                "stage": self.stage,
+                "message": self.message,
+                "current": self.current,
+                "total": self.total,
+                "chapter_id": self.chapter_id,
+                "elapsed_s": round(self.elapsed_s, 2),
+                "eta_s": self.eta_s,
+                "output_path": str(self.output_path) if self.output_path else None,
+                "error": self.error,
+                "queue_position": queue_position,
+                "done": self.done,
+                "created_at": self.created_at,
+                "finished_at": self.finished_at,
+            }
+
+
+def _default_job_label(
+    source: str,
+    chapter_start: int | None = None,
+    chapter_end: int | None = None,
+    chapter_id: str | None = None,
+) -> str:
+    src = source.strip()
+    name = Path(src).stem if Path(src).suffix else Path(src).name
+    if not name:
+        name = src[:40] or "Chapter"
+    if chapter_id:
+        if name and name != chapter_id:
+            return f"{name} · {chapter_id}"
+        return chapter_id
+    if chapter_start is not None or chapter_end is not None:
+        s = chapter_start or 1
+        e = chapter_end or s
+        if s == e:
+            return f"{name} · Ch {s}"
+        return f"{name} · Ch {s}–{e}"
+    return name
+
+
+def _unique_output_path(base_dir: Path, stem: str, used_paths: set[Path]) -> Path:
+    safe_stem = _SAFE_STEM_RE.sub("_", stem.strip()).strip("._-") or "chapter"
+    candidate = (base_dir / f"{safe_stem}.mp4").resolve()
+    counter = 2
+    while candidate in used_paths:
+        candidate = (base_dir / f"{safe_stem}_{counter}.mp4").resolve()
+        counter += 1
+    used_paths.add(candidate)
+    return candidate
 
 
 def _upload_root() -> Path:
@@ -344,7 +453,10 @@ def create_app() -> FastAPI:
     """Create and configure the local Manhwa Recap Studio FastAPI application."""
     app = FastAPI(title="Manhwa Recap Studio", version="0.1.0")
     jobs: dict[str, RenderJob] = {}
+    job_order: list[str] = []
+    job_queue: queue.Queue[tuple[RenderJob, RenderConfig]] = queue.Queue()
     jobs_lock = threading.Lock()
+    worker_state: dict[str, threading.Thread | None] = {"thread": None}
 
     def _get_job(job_id: str) -> RenderJob:
         with jobs_lock:
@@ -353,9 +465,45 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Unknown render job: {job_id}")
         return job
 
-    def _run_job_thread(job: RenderJob, cfg: RenderConfig) -> None:
+    def _execute_job(job: RenderJob, cfg: RenderConfig) -> None:
         with job.lock:
+            if job.done or job.cancel_event.is_set():
+                if not job.done:
+                    job.status = "cancelled"
+                    job.done = True
+                    job.finished_at = time.time()
+                    job.events.append(
+                        {
+                            "stage": "cancelled",
+                            "message": "Cancelled before start.",
+                            "current": 0,
+                            "total": 0,
+                            "chapter_id": "",
+                            "elapsed_s": 0.0,
+                            "eta_s": None,
+                            "status": "cancelled",
+                            "output_path": None,
+                            "error": None,
+                        }
+                    )
+                return
+            job.started_at = time.monotonic()
             job.status = "running"
+
+        job.push_event(
+            {
+                "stage": "starting",
+                "message": "Preparing pipeline...",
+                "current": 0,
+                "total": 0,
+                "chapter_id": "",
+                "elapsed_s": 0.0,
+                "eta_s": None,
+                "status": "running",
+                "output_path": None,
+                "error": None,
+            }
+        )
 
         def _on_progress(event: ProgressEvent) -> None:
             elapsed = time.monotonic() - job.started_at
@@ -372,7 +520,6 @@ def create_app() -> FastAPI:
             elapsed = round(time.monotonic() - job.started_at, 2)
             with job.lock:
                 job.output_path = Path(out_path).resolve()
-                job.status = "done"
                 resolved_str = str(job.output_path)
             job.push_event(
                 {
@@ -391,9 +538,6 @@ def create_app() -> FastAPI:
             )
         except PipelineCancelledError as exc:
             elapsed = round(time.monotonic() - job.started_at, 2)
-            with job.lock:
-                job.status = "cancelled"
-                job.error = str(exc)
             job.push_event(
                 {
                     "stage": "cancelled",
@@ -411,9 +555,6 @@ def create_app() -> FastAPI:
             )
         except Exception as exc:
             elapsed = round(time.monotonic() - job.started_at, 2)
-            with job.lock:
-                job.status = "error"
-                job.error = str(exc)
             job.push_event(
                 {
                     "stage": "error",
@@ -429,6 +570,120 @@ def create_app() -> FastAPI:
                 },
                 terminal=True,
             )
+
+    def _queue_worker() -> None:
+        while True:
+            job, cfg = job_queue.get()
+            try:
+                _execute_job(job, cfg)
+            finally:
+                job_queue.task_done()
+
+    def _ensure_worker_locked() -> None:
+        thread = worker_state["thread"]
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(
+                target=_queue_worker,
+                name="manhwa-render-worker",
+                daemon=True,
+            )
+            worker_state["thread"] = thread
+            thread.start()
+
+    def _build_render_config(
+        req: RenderRequest,
+        job_id: str,
+        *,
+        output_override: str | None = None,
+    ) -> RenderConfig:
+        source = req.source.strip()
+        if not source:
+            raise HTTPException(status_code=400, detail="Source path or URI is required.")
+
+        pron_path = req.pronunciations_path
+        if req.pronunciations:
+            cleaned = {
+                str(k).strip(): str(v).strip()
+                for k, v in req.pronunciations.items()
+                if str(k).strip() and str(v).strip()
+            }
+            if cleaned:
+                pron_file = _upload_root() / f"pron_{job_id}.json"
+                pron_file.write_text(json.dumps(cleaned, indent=2, ensure_ascii=False), encoding="utf-8")
+                pron_path = str(pron_file)
+
+        return RenderConfig(
+            source=source,
+            source_id=req.source_id or None,
+            output=output_override or req.output or None,
+            work_dir=req.work_dir or None,
+            mode=req.mode,
+            fast=req.fast,
+            fps=req.fps,
+            script_path=req.script_path or None,
+            audio_path=req.audio_path or None,
+            bgm_path=req.bgm_path or None,
+            pronunciations_path=pron_path or None,
+            tts_provider=req.tts_provider,
+            tts_voice=req.tts_voice or None,
+            tts_model=req.tts_model or None,
+            chapter_start=req.chapter_start,
+            chapter_end=req.chapter_end,
+            whisper_model=req.whisper_model,
+            encoder=req.encoder,
+            renderer=req.renderer,
+            device=req.device,
+            captions=req.captions,
+            karaoke=req.karaoke,
+            fast_inpaint=req.fast_inpaint,
+            hq_seg=req.hq_seg,
+            resume=req.resume,
+        )
+
+    def _enqueue_single(
+        req: RenderRequest,
+        *,
+        label_override: str | None = None,
+        output_override: str | None = None,
+    ) -> tuple[RenderJob, int]:
+        job_id = uuid.uuid4().hex[:12]
+        cfg = _build_render_config(req, job_id, output_override=output_override)
+        label = (
+            (label_override or req.label or "").strip()
+            or _default_job_label(cfg.source, cfg.chapter_start, cfg.chapter_end)
+        )
+        job = RenderJob(
+            job_id=job_id,
+            label=label,
+            source=cfg.source,
+            mode=cfg.mode,
+            fast=cfg.fast,
+            chapter_start=cfg.chapter_start,
+            chapter_end=cfg.chapter_end,
+        )
+        with jobs_lock:
+            jobs[job_id] = job
+            job_order.append(job_id)
+            queued_pos = sum(
+                1 for jid in job_order if jobs[jid].status == "queued" and not jobs[jid].done
+            )
+            job.push_event(
+                {
+                    "stage": "queued",
+                    "message": f"Queued (#{queued_pos}) — waiting for turn...",
+                    "current": 0,
+                    "total": 0,
+                    "chapter_id": "",
+                    "elapsed_s": 0.0,
+                    "eta_s": None,
+                    "status": "queued",
+                    "output_path": None,
+                    "error": None,
+                }
+            )
+            _ensure_worker_locked()
+            job_queue.put((job, cfg))
+        return job, queued_pos
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -545,38 +800,49 @@ def create_app() -> FastAPI:
 
     @app.post("/api/prep-prompt")
     def prep_prompt(req: PrepPromptRequest) -> dict[str, Any]:
-        src_uri = req.source.strip()
-        if not src_uri:
+        source_list = [s.strip() for s in (req.sources or []) if s and s.strip()]
+        if not source_list:
+            src_uri = (req.source or "").strip()
+            if src_uri:
+                source_list = [src_uri]
+        if not source_list:
             raise HTTPException(status_code=400, detail="Source path or URI is required.")
+
+        is_single_source = len(source_list) == 1
         try:
             registry = SourceRegistry()
             registry.load_plugins()
-            resolved = registry.resolve(src_uri, source_id=req.source_id or None)
-            chapters = resolved.list_chapters(src_uri)
-            if not chapters:
-                raise ValueError(f"No chapters found for source: {src_uri!r}")
-            if req.chapter_start is not None or req.chapter_end is not None:
-                start_idx = max(1, int(req.chapter_start or 1)) - 1
-                end_idx = min(len(chapters), int(req.chapter_end or len(chapters)))
-                chapters = chapters[start_idx:end_idx]
+            discovered: list[tuple[Any, Any]] = []
+            for src_uri in source_list:
+                resolved = registry.resolve(src_uri, source_id=req.source_id or None)
+                chapters = resolved.list_chapters(src_uri)
                 if not chapters:
-                    raise ValueError(
-                        f"Chapter range {req.chapter_start or 1}-{req.chapter_end or 'end'} matched 0 chapters."
-                    )
+                    raise ValueError(f"No chapters found for source: {src_uri!r}")
+                if is_single_source and (req.chapter_start is not None or req.chapter_end is not None):
+                    start_idx = max(1, int(req.chapter_start or 1)) - 1
+                    end_idx = min(len(chapters), int(req.chapter_end or len(chapters)))
+                    chapters = chapters[start_idx:end_idx]
+                    if not chapters:
+                        raise ValueError(
+                            f"Chapter range {req.chapter_start or 1}-{req.chapter_end or 'end'} matched 0 chapters."
+                        )
+                for ch in chapters:
+                    discovered.append((resolved, ch))
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         out_dir = _prep_root() / f"prep_{uuid.uuid4().hex[:10]}"
         out_dir.mkdir(parents=True, exist_ok=True)
-        src_path = Path(src_uri).expanduser()
         series_ctx = ""
-        if src_path.is_dir() and (src_path / "series_context.md").is_file():
-            series_ctx = (src_path / "series_context.md").read_text(encoding="utf-8")
+        if is_single_source:
+            src_path = Path(source_list[0]).expanduser()
+            if src_path.is_dir() and (src_path / "series_context.md").is_file():
+                series_ctx = (src_path / "series_context.md").read_text(encoding="utf-8")
 
         results: list[dict[str, Any]] = []
         manifest_pairs: list[tuple[str, Any]] = []
         used_slugs: set[str] = set()
-        for ch in chapters:
+        for resolved, ch in discovered:
             base_slug = _SAFE_STEM_RE.sub("_", ch.id.strip()).strip("._-") or "chapter"
             slug = base_slug
             n = 2
@@ -686,78 +952,218 @@ def create_app() -> FastAPI:
         }
 
     @app.post("/api/render", status_code=202)
-    def start_render(req: RenderRequest) -> dict[str, str]:
-        source = req.source.strip()
-        if not source:
-            raise HTTPException(status_code=400, detail="Source path or URI is required.")
+    def start_render(req: RenderRequest) -> dict[str, Any]:
+        job, pos = _enqueue_single(req)
+        return {
+            "job_id": job.job_id,
+            "status": "queued",
+            "label": job.label,
+            "queue_position": pos,
+        }
 
-        job_id = uuid.uuid4().hex[:12]
-        pron_path = req.pronunciations_path
-        if req.pronunciations:
-            cleaned = {
-                str(k).strip(): str(v).strip()
-                for k, v in req.pronunciations.items()
-                if str(k).strip() and str(v).strip()
-            }
-            if cleaned:
-                pron_file = _upload_root() / f"pron_{job_id}.json"
-                pron_file.write_text(json.dumps(cleaned, indent=2, ensure_ascii=False), encoding="utf-8")
-                pron_path = str(pron_file)
+    @app.post("/api/render/bulk", status_code=202)
+    def start_bulk_render(req: BulkRenderRequest) -> dict[str, Any]:
+        created: list[dict[str, Any]] = []
+        used_outputs: set[Path] = set()
 
-        cfg = RenderConfig(
-            source=source,
-            source_id=req.source_id or None,
-            output=req.output or None,
-            work_dir=req.work_dir or None,
-            mode=req.mode,
-            fast=req.fast,
-            fps=req.fps,
-            script_path=req.script_path or None,
-            audio_path=req.audio_path or None,
-            bgm_path=req.bgm_path or None,
-            pronunciations_path=pron_path or None,
-            tts_provider=req.tts_provider,
-            tts_voice=req.tts_voice or None,
-            tts_model=req.tts_model or None,
-            chapter_start=req.chapter_start,
-            chapter_end=req.chapter_end,
-            whisper_model=req.whisper_model,
-            encoder=req.encoder,
-            renderer=req.renderer,
-            device=req.device,
-            captions=req.captions,
-            karaoke=req.karaoke,
-            fast_inpaint=req.fast_inpaint,
-            hq_seg=req.hq_seg,
-            resume=req.resume,
+        if req.items:
+            for item in req.items:
+                src = item.source.strip()
+                if not src:
+                    raise HTTPException(status_code=400, detail="Every bulk item must include a source.")
+                out_override: str | None = item.output
+                if not out_override:
+                    src_p = Path(src).expanduser()
+                    base_dir = (
+                        Path(req.output_dir).expanduser().resolve()
+                        if req.output_dir
+                        else (src_p.parent.resolve() if src_p.exists() else Path.cwd().resolve())
+                    )
+                    stem_raw = src_p.stem if src_p.is_file() else src_p.name
+                    out_override = str(
+                        _unique_output_path(base_dir, f"{stem_raw or 'chapter'}_9x16", used_outputs)
+                    )
+                else:
+                    cand = Path(out_override).expanduser().resolve()
+                    if cand in used_outputs:
+                        out_override = str(_unique_output_path(cand.parent, cand.stem, used_outputs))
+                    else:
+                        used_outputs.add(cand)
+                job, pos = _enqueue_single(item, output_override=out_override)
+                created.append(
+                    {
+                        "job_id": job.job_id,
+                        "label": job.label,
+                        "status": "queued",
+                        "queue_position": pos,
+                    }
+                )
+            return {"jobs": created}
+
+        if req.base is not None:
+            base = req.base
+            src_uri = base.source.strip()
+            if not src_uri:
+                raise HTTPException(status_code=400, detail="Source path or URI is required.")
+            try:
+                registry = SourceRegistry()
+                registry.load_plugins()
+                resolved = registry.resolve(src_uri, source_id=base.source_id or None)
+                chapters = resolved.list_chapters(src_uri)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not chapters:
+                raise HTTPException(status_code=400, detail=f"No chapters found for source: {src_uri!r}")
+
+            range_start = max(1, int(base.chapter_start or 1))
+            range_end = min(len(chapters), int(base.chapter_end or len(chapters)))
+            if range_start > range_end:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Chapter range {range_start}-{range_end} matched 0 chapters.",
+                )
+
+            src_p = Path(src_uri).expanduser()
+            series_stem = (
+                src_p.stem if src_p.is_file() else src_p.name
+            ) or "series"
+            out_prefix = series_stem
+
+            if req.output_dir:
+                out_base_dir = Path(req.output_dir).expanduser().resolve()
+            elif base.output:
+                raw_out = base.output.strip()
+                out_p = Path(raw_out).expanduser()
+                if out_p.suffix.lower() == ".mp4":
+                    out_base_dir = out_p.parent.resolve()
+                    out_prefix = out_p.stem
+                else:
+                    out_base_dir = out_p.resolve()
+            elif src_p.exists():
+                out_base_dir = src_p.parent.resolve()
+            else:
+                out_base_dir = Path.cwd().resolve()
+            out_base_dir.mkdir(parents=True, exist_ok=True)
+
+            step = max(1, int(req.chapters_per_job))
+            for chunk_start in range(range_start, range_end + 1, step):
+                chunk_end = min(range_end, chunk_start + step - 1)
+                if chunk_start == chunk_end:
+                    ch_ref = chapters[chunk_start - 1]
+                    label = _default_job_label(src_uri, chunk_start, chunk_end, chapter_id=ch_ref.id)
+                    stem = f"{out_prefix}_{ch_ref.id}_9x16"
+                else:
+                    label = _default_job_label(src_uri, chunk_start, chunk_end)
+                    stem = f"{out_prefix}_ch{chunk_start:02d}-{chunk_end:02d}_9x16"
+                out_path = _unique_output_path(out_base_dir, stem, used_outputs)
+                chunk_req = base.model_copy(
+                    update={
+                        "chapter_start": chunk_start,
+                        "chapter_end": chunk_end,
+                        "output": str(out_path),
+                        "label": label,
+                    }
+                )
+                job, pos = _enqueue_single(
+                    chunk_req,
+                    label_override=label,
+                    output_override=str(out_path),
+                )
+                created.append(
+                    {
+                        "job_id": job.job_id,
+                        "label": job.label,
+                        "status": "queued",
+                        "queue_position": pos,
+                    }
+                )
+            return {"jobs": created}
+
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either 'items' or 'base' for bulk render.",
         )
 
-        job = RenderJob(job_id=job_id)
-        job.push_event(
-            {
-                "stage": "queued",
-                "message": "Preparing pipeline...",
-                "current": 0,
-                "total": 0,
-                "chapter_id": "",
-                "elapsed_s": 0.0,
-                "eta_s": None,
-                "status": "queued",
-                "output_path": None,
-                "error": None,
-            }
-        )
+    @app.get("/api/jobs")
+    def list_jobs() -> dict[str, Any]:
         with jobs_lock:
-            jobs[job_id] = job
+            ordered = [jobs[jid] for jid in job_order if jid in jobs]
+        summaries: list[dict[str, Any]] = []
+        active_job_id: str | None = None
+        queued_idx = 0
+        running_count = 0
+        for job in ordered:
+            with job.lock:
+                st = job.status
+                is_done = job.done
+            pos: int | None = None
+            if st == "queued" and not is_done:
+                queued_idx += 1
+                pos = queued_idx
+            elif st == "running" and not is_done:
+                running_count += 1
+                if active_job_id is None:
+                    active_job_id = job.job_id
+            summaries.append(job.summary(queue_position=pos))
+        return {
+            "jobs": summaries,
+            "active_job_id": active_job_id,
+            "queued_count": queued_idx,
+            "running_count": running_count,
+        }
 
-        worker = threading.Thread(
-            target=_run_job_thread,
-            args=(job, cfg),
-            name=f"manhwa-render-{job_id}",
-            daemon=True,
-        )
-        worker.start()
-        return {"job_id": job_id, "status": "queued"}
+    @app.post("/api/jobs/clear-finished")
+    def clear_finished_jobs() -> dict[str, int]:
+        removed = 0
+        with jobs_lock:
+            keep_ids: list[str] = []
+            for jid in job_order:
+                job = jobs.get(jid)
+                if job is None:
+                    continue
+                if job.done:
+                    jobs.pop(jid, None)
+                    removed += 1
+                else:
+                    keep_ids.append(jid)
+            job_order[:] = keep_ids
+        return {"removed": removed}
+
+    @app.delete("/api/jobs/{job_id}")
+    def delete_job(job_id: str) -> dict[str, str]:
+        with jobs_lock:
+            job = jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail=f"Unknown render job: {job_id}")
+            with job.lock:
+                is_running = job.status == "running" and not job.done
+                is_queued = job.status == "queued" and not job.done
+            if is_running:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot remove a running job; cancel it first.",
+                )
+            if is_queued:
+                job.cancel_event.set()
+                job.push_event(
+                    {
+                        "stage": "cancelled",
+                        "message": "Removed from queue.",
+                        "current": 0,
+                        "total": 0,
+                        "chapter_id": "",
+                        "elapsed_s": 0.0,
+                        "eta_s": None,
+                        "status": "cancelled",
+                        "output_path": None,
+                        "error": None,
+                    },
+                    terminal=True,
+                )
+            jobs.pop(job_id, None)
+            if job_id in job_order:
+                job_order.remove(job_id)
+        return {"removed": job_id}
 
     @app.get("/api/jobs/{job_id}/events")
     async def job_events(job_id: str, request: Request) -> StreamingResponse:
@@ -800,10 +1206,27 @@ def create_app() -> FastAPI:
         with job.lock:
             is_done = job.done
             status = job.status
-        if not is_done:
-            job.cancel_event.set()
-            return {"job_id": job_id, "status": "cancelling"}
-        return {"job_id": job_id, "status": status}
+        if is_done:
+            return {"job_id": job_id, "status": status}
+        job.cancel_event.set()
+        if status == "queued":
+            job.push_event(
+                {
+                    "stage": "cancelled",
+                    "message": "Cancelled from queue.",
+                    "current": 0,
+                    "total": 0,
+                    "chapter_id": "",
+                    "elapsed_s": 0.0,
+                    "eta_s": None,
+                    "status": "cancelled",
+                    "output_path": None,
+                    "error": None,
+                },
+                terminal=True,
+            )
+            return {"job_id": job_id, "status": "cancelled"}
+        return {"job_id": job_id, "status": "cancelling"}
 
     @app.get("/api/jobs/{job_id}/video")
     def get_job_video(job_id: str) -> FileResponse:

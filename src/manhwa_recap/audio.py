@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import av
 import numpy as np
 
+from manhwa_recap.config import SFX_DIR
+
+TARGET_VOICE_LUFS = -14.0
 PEAK_LIMIT = 0.89  # ~ -1 dBFS ceiling
 _LIMIT_THRESHOLD = 0.72
 _DUCK_AMOUNT = 0.65  # 65% sidechain attenuation when narrator speaks
-_SFX_GAIN = 0.55
+_SFX_GAIN = 0.30
+_SFX_GAIN_BY_CUE: dict[str, float] = {
+    "whoosh": 0.28,
+    "impact": 0.34,
+    "slash": 0.30,
+}
+_TRANSITION_SFX: frozenset[str] = frozenset({"whoosh"})
+_SUPPORTED_SFX: frozenset[str] = frozenset(_SFX_GAIN_BY_CUE.keys())
+_SFX_AUDIO_EXTS: frozenset[str] = frozenset({".wav", ".mp3", ".ogg", ".flac", ".m4a"})
 
 _MOOD_CHORDS: dict[str, tuple[float, ...]] = {
     "tense": (55.0, 82.41, 103.83, 130.81),     # A1 minor-tension drone
@@ -97,7 +109,7 @@ def synthesize_sfx(cue: str, sr: int = 44100) -> np.ndarray:
         return _peak_normalize(_apply_fades(stereo, int(0.002 * sr), int(0.06 * sr)), 0.85)
 
     if cue_key == "whoosh":
-        dur = 0.45
+        dur = 0.32
         n = max(1, int(round(dur * sr)))
         t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
         u = t / dur
@@ -141,30 +153,41 @@ def synthesize_sfx(cue: str, sr: int = 44100) -> np.ndarray:
         stereo = np.stack([left, right], axis=0).astype(np.float32)
         return _peak_normalize(_apply_fades(stereo, int(0.002 * sr), int(0.04 * sr)), 0.82)
 
-    if cue_key == "riser":
-        dur = 1.4
-        n = max(1, int(round(dur * sr)))
-        t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
-        u = t / dur
-        rng = np.random.default_rng(404)
-
-        f1 = 110.0 * (2.0 ** (2.5 * u))
-        f2 = 165.0 * (2.0 ** (2.4 * u))
-        p1 = 2.0 * np.pi * np.cumsum(f1) / sr
-        p2 = 2.0 * np.pi * np.cumsum(f2) / sr
-        tonal = (0.55 * np.sin(p1) + 0.35 * np.sin(p2)) * (u ** 1.6)
-
-        noise = rng.standard_normal(n).astype(np.float32)
-        low_air = _fft_bandpass(noise, sr, low_hz=180.0, high_hz=1400.0)
-        hi_air = _fft_bandpass(noise, sr, low_hz=1400.0, high_hz=6800.0)
-        air = ((1.0 - u) * low_air + u * hi_air) * (u ** 1.8) * 0.8
-
-        left = tonal + air
-        right = 0.55 * np.sin(p1 + 0.35) * (u ** 1.6) + 0.35 * np.sin(p2 - 0.25) * (u ** 1.6) + np.roll(air, 13)
-        stereo = np.stack([left, right], axis=0).astype(np.float32)
-        return _peak_normalize(_apply_fades(stereo, int(0.04 * sr), int(0.03 * sr)), 0.80)
-
     raise ValueError(f"Unknown SFX cue: {cue!r}")
+
+
+def filter_sfx_events(
+    sfx_events: list[tuple[float, str]],
+    *,
+    mode: str = "recap",
+    important_cooldown_s: float = 6.0,
+    transition_cooldown_s: float = 0.8,
+) -> list[tuple[float, str]]:
+    """Drop removed/unknown cues and throttle non-transition SFX to important beats only."""
+    ordered = sorted(
+        ((float(t_s), str(cue).strip().lower()) for t_s, cue in sfx_events),
+        key=lambda item: item[0],
+    )
+    is_recap = mode.strip().lower() != "cinematic"
+    filtered: list[tuple[float, str]] = []
+    last_transition_t: float | None = None
+    last_important_t: float | None = None
+
+    for time_s, cue_key in ordered:
+        if cue_key not in _SUPPORTED_SFX:
+            continue
+        if is_recap and cue_key == "slash":
+            continue
+        if cue_key in _TRANSITION_SFX:
+            if last_transition_t is None or (time_s - last_transition_t) >= transition_cooldown_s:
+                filtered.append((time_s, cue_key))
+                last_transition_t = time_s
+        else:
+            if last_important_t is None or (time_s - last_important_t) >= important_cooldown_s:
+                filtered.append((time_s, cue_key))
+                last_important_t = time_s
+
+    return filtered
 
 
 def _decode_audio_stereo(bgm_path: Path, sr: int) -> np.ndarray:
@@ -360,11 +383,215 @@ def _soft_limit(mix: np.ndarray, threshold: float = _LIMIT_THRESHOLD, ceiling: f
     return np.clip(out, -ceiling, ceiling).astype(np.float32)
 
 
+def _k_weight_stereo(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Apply ITU-R BS.1770-4 K-weighting (high-shelf pre-filter + RLB high-pass) via FFT."""
+    n = audio.shape[-1]
+    if n == 0 or sr <= 0:
+        return audio.astype(np.float32, copy=True)
+
+    freqs = np.fft.rfftfreq(n, d=1.0 / float(sr))
+    z_inv = np.exp(-2j * np.pi * freqs / float(sr))
+    z_inv2 = z_inv * z_inv
+
+    # Stage 1: +4 dB high-shelf pre-filter (RBJ coefficients for arbitrary sample rate).
+    f0_s = 1681.974450955533
+    q_s = 0.7071752369554196
+    db_gain = 3.999843853973347
+    amp = 10.0 ** (db_gain / 40.0)
+    w0 = 2.0 * np.pi * f0_s / float(sr)
+    cos_w = np.cos(w0)
+    sin_w = np.sin(w0)
+    alpha = sin_w / (2.0 * q_s)
+    two_sqrt_a_alpha = 2.0 * np.sqrt(amp) * alpha
+
+    b0 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w + two_sqrt_a_alpha)
+    b1 = -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cos_w)
+    b2 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w - two_sqrt_a_alpha)
+    a0 = (amp + 1.0) - (amp - 1.0) * cos_w + two_sqrt_a_alpha
+    a1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cos_w)
+    a2 = (amp + 1.0) - (amp - 1.0) * cos_w - two_sqrt_a_alpha
+    h_shelf = (b0 + b1 * z_inv + b2 * z_inv2) / (a0 + a1 * z_inv + a2 * z_inv2)
+
+    # Stage 2: 38 Hz RLB high-pass biquad.
+    f0_h = 38.13547087602444
+    q_h = 0.5003270373238773
+    w0_h = 2.0 * np.pi * f0_h / float(sr)
+    cos_wh = np.cos(w0_h)
+    alpha_h = np.sin(w0_h) / (2.0 * q_h)
+
+    hb0 = (1.0 + cos_wh) * 0.5
+    hb1 = -(1.0 + cos_wh)
+    hb2 = (1.0 + cos_wh) * 0.5
+    ha0 = 1.0 + alpha_h
+    ha1 = -2.0 * cos_wh
+    ha2 = 1.0 - alpha_h
+    h_rlb = (hb0 + hb1 * z_inv + hb2 * z_inv2) / (ha0 + ha1 * z_inv + ha2 * z_inv2)
+
+    h_total = h_shelf * h_rlb
+    spec = np.fft.rfft(audio.astype(np.float64), axis=-1)
+    return np.fft.irfft(spec * h_total, n=n, axis=-1).astype(np.float32)
+
+
+def measure_lufs(audio_stereo: np.ndarray, sr: int = 44100) -> float:
+    """Measure ITU-R BS.1770-4 integrated loudness in LUFS (returns -inf for silence)."""
+    audio = _to_stereo_float32(audio_stereo)
+    n = audio.shape[1]
+    if n == 0 or sr <= 0:
+        return float("-inf")
+    if float(np.max(np.abs(audio))) < 1e-6:
+        return float("-inf")
+
+    weighted = _k_weight_stereo(audio, sr)
+    power_sum = np.sum(weighted.astype(np.float64) ** 2, axis=0)
+
+    block_len = max(1, int(round(0.400 * sr)))
+    hop_len = max(1, int(round(0.100 * sr)))
+    if n < block_len:
+        mean_z = float(np.mean(power_sum))
+        return float("-inf") if mean_z <= 1e-12 else float(-0.691 + 10.0 * np.log10(mean_z))
+
+    # Fast prefix-sum block means over 400ms windows at 100ms hop.
+    csum = np.concatenate(([0.0], np.cumsum(power_sum)))
+    starts = np.arange(0, n - block_len + 1, hop_len)
+    z_blocks = (csum[starts + block_len] - csum[starts]) / float(block_len)
+
+    valid_abs = z_blocks[z_blocks > 0.0]
+    if valid_abs.size == 0:
+        return float("-inf")
+    l_blocks = -0.691 + 10.0 * np.log10(valid_abs)
+    abs_mask = l_blocks > -70.0
+    if not np.any(abs_mask):
+        return float("-inf")
+
+    z_abs = valid_abs[abs_mask]
+    gamma_r = -0.691 + 10.0 * np.log10(float(np.mean(z_abs))) - 10.0
+    rel_mask = (-0.691 + 10.0 * np.log10(z_abs)) > gamma_r
+    z_rel = z_abs[rel_mask] if np.any(rel_mask) else z_abs
+    mean_rel = float(np.mean(z_rel))
+    return float("-inf") if mean_rel <= 1e-12 else float(-0.691 + 10.0 * np.log10(mean_rel))
+
+
+def master_voice_track(
+    voice_stereo: np.ndarray,
+    sr: int = 44100,
+    target_lufs: float = TARGET_VOICE_LUFS,
+) -> np.ndarray:
+    """Apply 80 Hz rumble cut, gentle vocal compression, and -14 LUFS loudness normalization."""
+    voice = _to_stereo_float32(voice_stereo)
+    n = voice.shape[1]
+    if n == 0 or float(np.max(np.abs(voice))) < 1e-4:
+        return voice
+
+    # Step A: High-pass rumble cut at 80 Hz.
+    hp = _fft_bandpass(voice, sr, low_hz=80.0)
+
+    # Step B: Gentle RMS vocal compressor (-18 dBFS threshold, 2.8:1 ratio, smooth knee).
+    hop = max(1, int(round(0.005 * sr)))
+    n_hops = (n + hop - 1) // hop
+    pad_len = n_hops * hop - n
+    mono_sq = np.mean(hp.astype(np.float64) ** 2, axis=0)
+    if pad_len > 0:
+        mono_sq = np.pad(mono_sq, (0, pad_len), mode="constant")
+    hop_rms = np.sqrt(mono_sq.reshape(n_hops, hop).mean(axis=1))
+
+    hop_s = hop / float(sr)
+    alpha_att = float(1.0 - np.exp(-hop_s / 0.012))
+    alpha_rel = float(1.0 - np.exp(-hop_s / 0.120))
+    env = np.empty(n_hops, dtype=np.float64)
+    state = 0.0
+    for i, val in enumerate(hop_rms):
+        coeff = alpha_att if val > state else alpha_rel
+        state += coeff * (float(val) - state)
+        env[i] = state
+
+    env_db = 20.0 * np.log10(np.maximum(env, 1e-8))
+    thresh_db = -18.0
+    ratio = 2.8
+    knee_db = 4.0
+    over_db = env_db - thresh_db
+    # Smooth soft-knee gain reduction in dB.
+    gain_red_db = np.where(
+        over_db <= -knee_db * 0.5,
+        0.0,
+        np.where(
+            over_db >= knee_db * 0.5,
+            over_db * (1.0 / ratio - 1.0),
+            ((over_db + knee_db * 0.5) ** 2 / (2.0 * knee_db)) * (1.0 / ratio - 1.0),
+        ),
+    )
+    hop_gain = 10.0 ** (gain_red_db / 20.0)
+    centers = (np.arange(n_hops, dtype=np.float64) + 0.5) * hop
+    gain_curve = np.interp(np.arange(n, dtype=np.float64), centers, hop_gain).astype(np.float32)
+    comp = (hp * gain_curve[np.newaxis, :]).astype(np.float32)
+
+    # Step C: Integrated loudness normalization + soft peak ceiling at -1.5 dBFS.
+    measured = measure_lufs(comp, sr=sr)
+    if np.isfinite(measured):
+        gain_db = float(np.clip(target_lufs - measured, -12.0, 16.0))
+        normed = comp * float(10.0 ** (gain_db / 20.0))
+    else:
+        normed = comp
+
+    normed = np.nan_to_num(normed, nan=0.0, posinf=0.84, neginf=-0.84)
+    return _soft_limit(normed, threshold=0.68, ceiling=0.84)
+
+
+def load_sfx_variants(
+    cue: str,
+    sr: int = 44100,
+    sfx_dir: Path | None = None,
+) -> list[np.ndarray]:
+    """Load custom sampled SFX variants for ``cue`` with procedural fallback."""
+    cue_key = cue.strip().lower()
+    if cue_key not in _SUPPORTED_SFX:
+        return []
+
+    if sfx_dir is not None:
+        base_dir = Path(sfx_dir).expanduser()
+    else:
+        env_dir = os.environ.get("MANHWA_RECAP_SFX_DIR", "").strip()
+        base_dir = Path(env_dir).expanduser() if env_dir else SFX_DIR
+
+    candidates: list[Path] = []
+    if base_dir.is_dir():
+        for entry in sorted(base_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_file() or entry.suffix.lower() not in _SFX_AUDIO_EXTS:
+                continue
+            stem_low = entry.stem.lower()
+            if (
+                stem_low == cue_key
+                or stem_low.startswith(f"{cue_key}_")
+                or stem_low.startswith(f"{cue_key}-")
+            ):
+                candidates.append(entry)
+        cue_subdir = base_dir / cue_key
+        if cue_subdir.is_dir():
+            for entry in sorted(cue_subdir.iterdir(), key=lambda p: p.name.lower()):
+                if entry.is_file() and entry.suffix.lower() in _SFX_AUDIO_EXTS:
+                    candidates.append(entry)
+
+    loaded: list[np.ndarray] = []
+    for path in candidates:
+        try:
+            clip = _decode_audio_stereo(path, sr)
+            clip = _apply_fades(clip.copy(), int(0.002 * sr), int(0.015 * sr))
+            loaded.append(_peak_normalize(clip, 0.85))
+        except Exception:
+            continue
+
+    if loaded:
+        return loaded
+    return [synthesize_sfx(cue_key, sr=sr)]
+
+
 def master_audio_mix(
     voice_stereo: np.ndarray,
     bgm_stereo: np.ndarray,
     sfx_events: list[tuple[float, str]],
     sr: int = 44100,
+    *,
+    sfx_dir: Path | None = None,
+    normalize_voice: bool = False,
 ) -> np.ndarray:
     """Combine voice, sidechain-ducked BGM, and timed SFX with a -1 dBFS soft peak limiter."""
     voice = _to_stereo_float32(voice_stereo)
@@ -379,6 +606,9 @@ def master_audio_mix(
     else:
         voice = voice[:, :n_samples]
 
+    if normalize_voice:
+        voice = master_voice_track(voice, sr=sr, target_lufs=TARGET_VOICE_LUFS)
+
     if bgm.shape[1] < n_samples:
         bgm = np.pad(bgm, ((0, 0), (0, n_samples - bgm.shape[1])), mode="constant")
     else:
@@ -387,15 +617,26 @@ def master_audio_mix(
     duck_gain = _compute_sidechain_gain(voice, sr)
     mix = voice + bgm * duck_gain[np.newaxis, :]
 
-    sfx_cache: dict[str, np.ndarray] = {}
+    sfx_variants_cache: dict[str, list[np.ndarray]] = {}
+    cue_counts: dict[str, int] = {}
     for time_s, cue in sfx_events:
+        cue_key = str(cue).strip().lower()
+        if cue_key not in _SUPPORTED_SFX:
+            continue
         start_idx = int(round(float(time_s) * sr))
         if start_idx >= n_samples:
             continue
-        sfx = sfx_cache.get(cue)
-        if sfx is None:
-            sfx = synthesize_sfx(cue, sr=sr) * _SFX_GAIN
-            sfx_cache[cue] = sfx
+        variants = sfx_variants_cache.get(cue_key)
+        if variants is None:
+            gain = _SFX_GAIN_BY_CUE.get(cue_key, _SFX_GAIN)
+            variants = [clip * gain for clip in load_sfx_variants(cue_key, sr=sr, sfx_dir=sfx_dir)]
+            sfx_variants_cache[cue_key] = variants
+        if not variants:
+            continue
+        idx = cue_counts.get(cue_key, 0) % len(variants)
+        cue_counts[cue_key] = cue_counts.get(cue_key, 0) + 1
+        sfx = variants[idx]
+
         sfx_len = sfx.shape[1]
         end_idx = start_idx + sfx_len
         if end_idx <= 0:

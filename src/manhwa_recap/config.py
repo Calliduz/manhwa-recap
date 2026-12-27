@@ -12,6 +12,7 @@ APP_HOME: Path = Path.home() / ".manhwa-recap"
 MODELS_DIR: Path = APP_HOME / "models"
 PLUGINS_DIR: Path = APP_HOME / "plugins"
 CACHE_DIR: Path = APP_HOME / "cache"
+SFX_DIR: Path = APP_HOME / "sfx"
 
 ENV_PATH_VAR = "MANHWA_RECAP_ENV_PATH"
 

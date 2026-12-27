@@ -196,6 +196,9 @@ def test_export_director_prompt_includes_sheets_schema_and_context(tmp_path: Pat
     assert "Last chapter he escaped the cave." in content
     for key in ("series_title", "chapter_id", "chapter_recap", "skip_panels", "pronunciations", "beats"):
         assert key in content
+    assert "riser" not in content.lower()
+    assert "sparingly" in content.lower()
+    assert "whoosh" in content.lower()
 
 
 def test_direct_with_gemini_requires_api_key(tmp_path: Path):
@@ -368,3 +371,5 @@ def test_build_readable_script_and_combined_director_prompt(tmp_path: Path):
     assert "### Chapter 1: ch01" in text
     assert "### Chapter 2: ch02" in text
     assert "001_01" in text and "002_01" in text
+    assert "riser" not in text.lower()
+    assert "sparingly" in text.lower()

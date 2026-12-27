@@ -461,7 +461,14 @@ class CaptionRenderer:
         alpha = arr[:, :, 3:4] / 255.0
         return x0, y0, rgb, alpha
 
-    def stamp(self, frame_rgb: np.ndarray, time_s: float, karaoke: bool = True) -> np.ndarray:
+    def stamp(
+        self,
+        frame_rgb: np.ndarray,
+        time_s: float,
+        karaoke: bool = True,
+        *,
+        in_place: bool = False,
+    ) -> np.ndarray:
         """Composite the active caption pill onto ``frame_rgb`` at ``time_s``."""
         chunk_idx = self._find_active_chunk(time_s)
         if chunk_idx is None:
@@ -492,7 +499,7 @@ class CaptionRenderer:
         if x1 <= x0 or y1 <= y0:
             return frame_rgb
 
-        out = frame_rgb.copy()
+        out = frame_rgb if in_place else frame_rgb.copy()
         eff_alpha = alpha[: y1 - y0, : x1 - x0] * fade
         pill_rgb = rgb[: y1 - y0, : x1 - x0]
 

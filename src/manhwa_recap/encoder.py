@@ -123,14 +123,14 @@ class StreamingVideoWriter:
                 stream.pix_fmt = "nv12"
                 stream.options = {
                     "preset": "veryfast" if self.fast else "medium",
-                    "global_quality": "23" if self.fast else "21",
+                    "global_quality": "23" if self.fast else "19",
                     "look_ahead": "0",
                 }
             else:
                 stream.pix_fmt = "yuv420p"
                 stream.options = {
                     "preset": "veryfast" if self.fast else "medium",
-                    "crf": "22" if self.fast else "20",
+                    "crf": "22" if self.fast else "18",
                 }
             self._stream = stream
         except Exception:

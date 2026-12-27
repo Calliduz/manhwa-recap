@@ -1,8 +1,9 @@
-"""Stage 1: Smart panel slicer with cross-file stitching, internal splits, and 4-up sheets."""
+"""Stage 1: Smart panel slicer with cross-file stitching, internal splits, and adaptive sheets."""
 
 from __future__ import annotations
 
 import hashlib
+import math
 from pathlib import Path
 
 import cv2
@@ -28,10 +29,19 @@ FULL_JPEG_QUALITY = 92
 DIRECTOR_JPEG_QUALITY = 88
 SHEET_JPEG_QUALITY = 88
 
-SHEET_CELL_W = 600
-SHEET_CELL_H = 600
-SHEET_HEADER_H = 38
-SHEET_PAD = 12
+SHEET_COL_W = 800
+SHEET_HEADER_H = 40
+SHEET_PAD = 16
+SHEET_MAX_CELL_H = 1600
+SHEET_MAX_CANVAS_H = 2100
+SHEET_MAX_PANELS = 4
+SHEET_MIN_RENDER_W = 540
+SHEET_WIDE_ASPECT = 2.2
+SHEET_MAX_UPSCALE = 1.5
+
+INTERNAL_GRADIENT_MIN_HEIGHT = 14
+INTERNAL_GRADIENT_FLAT_FRACTION = 0.92
+INTERNAL_GRADIENT_TOLERANCE = 6.0
 
 
 def _read_image_bgr(path: Path) -> np.ndarray:
@@ -100,6 +110,26 @@ def _split_tall_panel(img: np.ndarray) -> list[np.ndarray]:
         and start >= MIN_PANEL_HEIGHT
         and (h - end) >= MIN_PANEL_HEIGHT
     ]
+    if not candidates and w > 1:
+        # Conservative fallback for JPEG-noisy or subtle-gradient internal gutters.
+        horiz_diff = np.abs(gray[:, 1:] - gray[:, :-1])
+        vert_diff = np.zeros_like(gray)
+        vert_diff[1:, :] = np.abs(gray[1:, :] - gray[:-1, :])
+        local_diff = np.maximum(
+            np.pad(horiz_diff, ((0, 0), (0, 1)), mode="edge"),
+            vert_diff,
+        )
+        row_std = gray.std(axis=1)
+        grad_flat = (local_diff < INTERNAL_GRADIENT_TOLERANCE).mean(axis=1)
+        grad_mask = (grad_flat >= INTERNAL_GRADIENT_FLAT_FRACTION) & (row_std < 15.0)
+        candidates = [
+            (start, end)
+            for start, end, is_band in _find_runs(grad_mask)
+            if is_band
+            and (end - start) >= INTERNAL_GRADIENT_MIN_HEIGHT
+            and start >= MIN_PANEL_HEIGHT
+            and (h - end) >= MIN_PANEL_HEIGHT
+        ]
     if not candidates:
         return [img]
 
@@ -121,38 +151,82 @@ def _resize_to_max_edge(img: np.ndarray, max_edge: int) -> np.ndarray:
     return cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
 
-def _write_contact_sheets(
-    panels: list[PanelInfo],
-    sheets_dir: Path,
-    thumbs: dict[str, np.ndarray] | None = None,
-) -> list[str]:
-    """Render readable 2x2 contact sheets with panel ID and dimension badges."""
-    if not panels:
+def _resize_to_scale(img: np.ndarray, scale: float) -> np.ndarray:
+    h, w = img.shape[:2]
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    if new_w == w and new_h == h:
+        return img.copy()
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    return cv2.resize(img, (new_w, new_h), interpolation=interp)
+
+
+def _build_sheet_tiles(panel_id: str, piece: np.ndarray) -> list[tuple[str, np.ndarray, bool]]:
+    """Build readable contact-sheet tile(s) from a full-resolution panel.
+
+    Returns a list of ``(badge_label, fitted_bgr, span_full_width)`` tuples.
+    """
+    h, w = piece.shape[:2]
+    if h <= 0 or w <= 0:
         return []
-    sheets_dir.mkdir(parents=True, exist_ok=True)
-    sheet_paths: list[str] = []
 
-    cell_total_h = SHEET_CELL_H + SHEET_HEADER_H
-    canvas_w = SHEET_PAD * 3 + SHEET_CELL_W * 2
-    canvas_h = SHEET_PAD * 3 + cell_total_h * 2
+    full_w = SHEET_COL_W * 2 + SHEET_PAD
+    # Wide panels span both columns so horizontal dialogue stays legible.
+    if (w / float(h)) >= SHEET_WIDE_ASPECT and w > SHEET_COL_W:
+        scale = min(1.0, full_w / float(w), SHEET_MAX_CELL_H / float(h))
+        return [(f"{panel_id}  {w}x{h}", _resize_to_scale(piece, scale), True)]
 
-    for batch_idx in range(0, len(panels), 4):
-        batch = panels[batch_idx : batch_idx + 4]
-        canvas = np.full((canvas_h, canvas_w, 3), (20, 20, 24), dtype=np.uint8)
+    # Ultra-tall continuous panels split into vertical preview tiles instead of shrinking into slivers.
+    projected_scale = min(SHEET_COL_W / float(w), SHEET_MAX_CELL_H / float(h))
+    projected_w = w * projected_scale
+    if w >= SHEET_MIN_RENDER_W and projected_w < SHEET_MIN_RENDER_W:
+        target_w = min(w, SHEET_COL_W)
+        tile_scale = target_w / float(w)
+        scaled_h = h * tile_scale
+        n_parts = max(2, int(math.ceil(scaled_h / float(SHEET_MAX_CELL_H))))
+        tiles: list[tuple[str, np.ndarray, bool]] = []
+        for part_idx in range(n_parts):
+            y0 = int(round((part_idx * h) / float(n_parts)))
+            y1 = int(round(((part_idx + 1) * h) / float(n_parts)))
+            y1 = max(y0 + 1, min(h, y1))
+            crop = piece[y0:y1]
+            label = f"{panel_id} ({part_idx + 1}/{n_parts})  {w}x{h}"
+            tiles.append((label, _resize_to_scale(crop, tile_scale), False))
+        return tiles
 
-        for slot, info in enumerate(batch):
-            col = slot % 2
-            row = slot // 2
-            x0 = SHEET_PAD + col * (SHEET_CELL_W + SHEET_PAD)
-            y0 = SHEET_PAD + row * (cell_total_h + SHEET_PAD)
+    # Standard and moderately tall panels fit cleanly in one readable column.
+    scale = min(SHEET_MAX_UPSCALE, SHEET_COL_W / float(w), SHEET_MAX_CELL_H / float(h))
+    return [(f"{panel_id}  {w}x{h}", _resize_to_scale(piece, scale), False)]
 
-            # Badge header bar
-            cv2.rectangle(canvas, (x0, y0), (x0 + SHEET_CELL_W, y0 + SHEET_HEADER_H), (36, 36, 44), -1)
-            label = f"{info.id}  {info.width}x{info.height}"
+
+def _render_sheet_canvas(
+    rows: list[list[tuple[str, np.ndarray, bool]]],
+    sheets_dir: Path,
+    sheet_num: int,
+) -> str:
+    single_col = (
+        len(rows) == 1
+        and len(rows[0]) == 1
+        and not rows[0][0][2]
+    )
+    canvas_w = (SHEET_PAD * 2 + SHEET_COL_W) if single_col else (SHEET_PAD * 3 + SHEET_COL_W * 2)
+    row_heights = [max(tile[1].shape[0] for tile in row) + SHEET_HEADER_H for row in rows]
+    canvas_h = SHEET_PAD + sum(rh + SHEET_PAD for rh in row_heights)
+    canvas = np.full((canvas_h, canvas_w, 3), (20, 20, 24), dtype=np.uint8)
+
+    y_cursor = SHEET_PAD
+    for row, row_h in zip(rows, row_heights):
+        area_h = row_h - SHEET_HEADER_H
+        for col_idx, (label, img, span_full) in enumerate(row):
+            cell_w = (SHEET_COL_W * 2 + SHEET_PAD) if span_full else SHEET_COL_W
+            x0 = SHEET_PAD + (0 if span_full else col_idx * (SHEET_COL_W + SHEET_PAD))
+            y0 = y_cursor
+
+            cv2.rectangle(canvas, (x0, y0), (x0 + cell_w, y0 + SHEET_HEADER_H), (36, 36, 44), -1)
             cv2.putText(
                 canvas,
                 label,
-                (x0 + 10, y0 + 26),
+                (x0 + 12, y0 + 27),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.7,
                 (240, 240, 245),
@@ -160,31 +234,85 @@ def _write_contact_sheets(
                 cv2.LINE_AA,
             )
 
-            # Use pre-fitted in-memory thumbnail when available to avoid re-reading JPEGs.
-            if thumbs is not None and info.id in thumbs:
-                resized = thumbs[info.id]
-                fit_h, fit_w = resized.shape[:2]
-            else:
-                thumb_src = Path(info.director_path) if info.director_path else Path(info.path)
-                thumb = _read_image_bgr(thumb_src)
-                th, tw = thumb.shape[:2]
-                scale = min(SHEET_CELL_W / float(tw), SHEET_CELL_H / float(th))
-                fit_w = max(1, int(round(tw * scale)))
-                fit_h = max(1, int(round(th * scale)))
-                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-                resized = cv2.resize(thumb, (fit_w, fit_h), interpolation=interp)
-
             area_y0 = y0 + SHEET_HEADER_H
-            cv2.rectangle(canvas, (x0, area_y0), (x0 + SHEET_CELL_W, area_y0 + SHEET_CELL_H), (12, 12, 16), -1)
-            dx = x0 + (SHEET_CELL_W - fit_w) // 2
-            dy = area_y0 + (SHEET_CELL_H - fit_h) // 2
-            canvas[dy : dy + fit_h, dx : dx + fit_w] = resized
+            cv2.rectangle(canvas, (x0, area_y0), (x0 + cell_w, area_y0 + area_h), (12, 12, 16), -1)
+            fit_h, fit_w = img.shape[:2]
+            dx = x0 + (cell_w - fit_w) // 2
+            dy = area_y0 + (area_h - fit_h) // 2
+            canvas[dy : dy + fit_h, dx : dx + fit_w] = img
 
-        sheet_num = (batch_idx // 4) + 1
-        sheet_path = sheets_dir / f"sheet_{sheet_num:02d}.jpg"
-        sheet_path.write_bytes(_encode_jpeg(canvas, SHEET_JPEG_QUALITY))
-        sheet_paths.append(str(sheet_path))
+        y_cursor += row_h + SHEET_PAD
 
+    sheet_path = sheets_dir / f"sheet_{sheet_num:02d}.jpg"
+    sheet_path.write_bytes(_encode_jpeg(canvas, SHEET_JPEG_QUALITY))
+    return str(sheet_path)
+
+
+def _write_contact_sheets(
+    panels: list[PanelInfo],
+    sheets_dir: Path,
+    tiles_by_id: dict[str, list[tuple[str, np.ndarray, bool]]] | None = None,
+) -> list[str]:
+    """Pack adaptive contact sheets with readable panel dimensions and reading order."""
+    if not panels:
+        return []
+    sheets_dir.mkdir(parents=True, exist_ok=True)
+
+    # Flatten into (panel_id, label, img, span_full) stream in strict reading order.
+    rows: list[list[tuple[str, str, np.ndarray, bool]]] = []
+    pending_row: list[tuple[str, str, np.ndarray, bool]] = []
+
+    for info in panels:
+        if tiles_by_id is not None and info.id in tiles_by_id:
+            panel_tiles = tiles_by_id[info.id]
+        else:
+            src_path = Path(info.path) if info.path else Path(info.director_path)
+            panel_tiles = _build_sheet_tiles(info.id, _read_image_bgr(src_path))
+
+        for label, img, span_full in panel_tiles:
+            entry = (info.id, label, img, span_full)
+            if span_full:
+                if pending_row:
+                    rows.append(pending_row)
+                    pending_row = []
+                rows.append([entry])
+            else:
+                pending_row.append(entry)
+                if len(pending_row) == 2:
+                    rows.append(pending_row)
+                    pending_row = []
+
+    if pending_row:
+        rows.append(pending_row)
+
+    sheet_paths: list[str] = []
+    cur_rows: list[list[tuple[str, np.ndarray, bool]]] = []
+    cur_panel_ids: set[str] = set()
+    cur_h = SHEET_PAD
+
+    def _flush_sheet() -> None:
+        nonlocal cur_rows, cur_panel_ids, cur_h
+        if not cur_rows:
+            return
+        sheet_paths.append(_render_sheet_canvas(cur_rows, sheets_dir, len(sheet_paths) + 1))
+        cur_rows = []
+        cur_panel_ids = set()
+        cur_h = SHEET_PAD
+
+    for row in rows:
+        row_h = max(item[2].shape[0] for item in row) + SHEET_HEADER_H
+        row_pids = {item[0] for item in row}
+        projected_h = cur_h + row_h + SHEET_PAD
+        projected_panels = len(cur_panel_ids | row_pids)
+
+        if cur_rows and (projected_h > SHEET_MAX_CANVAS_H or projected_panels > SHEET_MAX_PANELS):
+            _flush_sheet()
+
+        cur_rows.append([(label, img, span_full) for _, label, img, span_full in row])
+        cur_panel_ids.update(row_pids)
+        cur_h += row_h + SHEET_PAD
+
+    _flush_sheet()
     return sheet_paths
 
 
@@ -193,8 +321,9 @@ def slice_chapter(
     output_dir: Path,
     chapter_id: str,
     max_panel_edge: int = 1024,
+    build_director_assets: bool = True,
 ) -> PanelManifest:
-    """Slice naturally-ordered chapter strips into panels, director copies, and 4-up sheets."""
+    """Slice naturally-ordered chapter strips into panels and optional director/sheet assets."""
     input_dir = Path(input_dir)
     output_dir = Path(output_dir)
     panels_dir = output_dir / "panels"
@@ -203,8 +332,9 @@ def slice_chapter(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     panels_dir.mkdir(parents=True, exist_ok=True)
-    director_dir.mkdir(parents=True, exist_ok=True)
-    sheets_dir.mkdir(parents=True, exist_ok=True)
+    if build_director_assets:
+        director_dir.mkdir(parents=True, exist_ok=True)
+        sheets_dir.mkdir(parents=True, exist_ok=True)
 
     strip_files = sorted(
         (p for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS),
@@ -212,7 +342,7 @@ def slice_chapter(
     )
 
     emitted: list[PanelInfo] = []
-    sheet_thumbs: dict[str, np.ndarray] = {}
+    sheet_tiles: dict[str, list[tuple[str, np.ndarray, bool]]] = {}
     stem_counts: dict[str, int] = {}
 
     pending_parts: list[np.ndarray] = []
@@ -251,16 +381,15 @@ def slice_chapter(
             panel_path = panels_dir / f"{panel_id}.jpg"
             panel_path.write_bytes(full_bytes)
 
-            director_img = _resize_to_max_edge(piece, max_panel_edge)
-            director_path = director_dir / f"{panel_id}.jpg"
-            director_path.write_bytes(_encode_jpeg(director_img, DIRECTOR_JPEG_QUALITY))
-
-            dh, dw = director_img.shape[:2]
-            t_scale = min(SHEET_CELL_W / float(dw), SHEET_CELL_H / float(dh))
-            fit_w = max(1, int(round(dw * t_scale)))
-            fit_h = max(1, int(round(dh * t_scale)))
-            t_interp = cv2.INTER_AREA if t_scale < 1.0 else cv2.INTER_LINEAR
-            sheet_thumbs[panel_id] = cv2.resize(director_img, (fit_w, fit_h), interpolation=t_interp)
+            if build_director_assets:
+                director_img = _resize_to_max_edge(piece, max_panel_edge)
+                director_path = director_dir / f"{panel_id}.jpg"
+                director_path.write_bytes(_encode_jpeg(director_img, DIRECTOR_JPEG_QUALITY))
+                director_path_str = str(director_path)
+                # Build readable contact-sheet tiles directly from full-res `piece`.
+                sheet_tiles[panel_id] = _build_sheet_tiles(panel_id, piece)
+            else:
+                director_path_str = ""
 
             emitted.append(
                 PanelInfo(
@@ -269,7 +398,7 @@ def slice_chapter(
                     width=pw,
                     height=ph,
                     source_files=list(sources),
-                    director_path=str(director_path),
+                    director_path=director_path_str,
                     is_card=False,
                     content_hash=hashlib.sha256(full_bytes).hexdigest(),
                 )
@@ -318,8 +447,12 @@ def slice_chapter(
 
     _flush_pending()
 
-    sheet_paths = _write_contact_sheets(emitted, sheets_dir, thumbs=sheet_thumbs)
-    sheet_thumbs.clear()
+    sheet_paths = (
+        _write_contact_sheets(emitted, sheets_dir, tiles_by_id=sheet_tiles)
+        if build_director_assets
+        else []
+    )
+    sheet_tiles.clear()
     manifest = PanelManifest(
         chapter_id=chapter_id,
         panels=emitted,

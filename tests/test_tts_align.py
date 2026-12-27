@@ -626,3 +626,74 @@ def test_synthesize_chapter_elevenlabs_model_and_cache_isolation(
     assert est["elevenlabs_credits_multilingual_v2"] == 11
     assert est["elevenlabs_credits_flash_v2_5"] == 6
 
+
+def test_synthesize_chapter_concurrent_edge_and_elevenlabs_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import threading
+
+    wav_a = _make_wav_bytes(tone_s=0.25, lead_silence_s=0.0, trail_silence_s=0.0, freq_hz=440.0)
+    wav_b = _make_wav_bytes(tone_s=0.45, lead_silence_s=0.0, trail_silence_s=0.0, freq_hz=660.0)
+    edge_calls: list[str] = []
+
+    class FakeEdgeComm:
+        def __init__(self, text: str, voice: str, *, boundary: str = "SentenceBoundary", **_: Any) -> None:
+            self.text = text
+            edge_calls.append(text)
+
+        async def stream(self):
+            yield {"type": "audio", "data": wav_b if "Second" in self.text else wav_a}
+
+    fake_edge = types.ModuleType("edge_tts")
+    fake_edge.Communicate = FakeEdgeComm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "edge_tts", fake_edge)
+
+    bs = BeatSheet(
+        series_title="Conc",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="First line.", mood="calm"),
+            Beat(id="b02", panels=["p2"], text="Second longer line.", mood="action"),
+            Beat(id="b03", panels=["p3"], text="First line.", mood="calm"),  # duplicate!
+        ],
+    )
+    res = synthesize_chapter(bs, tmp_path / "edge_conc", provider="edge")
+    assert [r.beat_id for r in res] == ["b01", "b02", "b03"]
+    assert res[1].duration_s > res[0].duration_s
+    assert res[0].audio_path == res[2].audio_path
+    assert len(edge_calls) == 2
+
+    # Concurrent ElevenLabs preserves order and deduplicates identical text
+    el_calls: list[str] = []
+    el_lock = threading.Lock()
+    b64_a = base64.b64encode(wav_a).decode("ascii")
+    b64_b = base64.b64encode(wav_b).decode("ascii")
+
+    class FakeResp:
+        status_code = 200
+
+        def __init__(self, audio_b64: str) -> None:
+            self._b64 = audio_b64
+
+        def json(self) -> Any:
+            return {"audio_base64": self._b64, "alignment": None}
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> FakeResp:
+        with el_lock:
+            el_calls.append(json["text"])
+        return FakeResp(b64_b if "Second" in json["text"] else b64_a)
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    res_el = synthesize_chapter(
+        bs,
+        tmp_path / "el_conc",
+        provider="elevenlabs",
+        api_keys={"ELEVENLABS_API_KEY": "k"},
+    )
+    assert [r.beat_id for r in res_el] == ["b01", "b02", "b03"]
+    assert res_el[1].duration_s > res_el[0].duration_s
+    assert res_el[0].audio_path == res_el[2].audio_path
+    assert len(el_calls) == 2
+

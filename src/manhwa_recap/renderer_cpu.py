@@ -108,6 +108,24 @@ class CPURenderer:
         self._px_x = (np.arange(self.width, dtype=np.float32) + 0.5)[None, :]
         self._px_y = (np.arange(self.height, dtype=np.float32) + 0.5)[:, None]
         self._vignette = _build_vignette(self.width, self.height, 0.14 if mode == "recap" else 0.22)
+        self._panel_cache: tuple[np.ndarray, bool, tuple[int, ...], np.ndarray] | None = None
+
+    def clear_cache(self) -> None:
+        """Release the cached RGB conversion for the active panel."""
+        self._panel_cache = None
+
+    def _get_cached_panel_rgb(self, panel_img: np.ndarray, input_is_bgr: bool) -> np.ndarray:
+        cached = self._panel_cache
+        if (
+            cached is not None
+            and cached[0] is panel_img
+            and cached[1] == input_is_bgr
+            and cached[2] == panel_img.shape
+        ):
+            return cached[3]
+        rgb = _ensure_rgb_uint8(panel_img, input_is_bgr=input_is_bgr)
+        self._panel_cache = (panel_img, input_is_bgr, panel_img.shape, rgb)
+        return rgb
 
     def _compute_base_uv(
         self,
@@ -185,7 +203,7 @@ class CPURenderer:
         subject_y: float = 0.45,
     ) -> np.ndarray:
         """Render one RGB24 ``(height, width, 3)`` uint8 frame."""
-        panel_rgb = _ensure_rgb_uint8(panel_img, input_is_bgr=input_is_bgr)
+        panel_rgb = self._get_cached_panel_rgb(panel_img, input_is_bgr=input_is_bgr)
         img_h, img_w = panel_rgb.shape[:2]
 
         kind = classify_framing(img_w, img_h, is_card=is_card) if framing is None else framing
@@ -268,7 +286,8 @@ class CPURenderer:
         return np.ascontiguousarray(out)
 
     def close(self) -> None:
-        """Release resources (no-op for CPU renderer)."""
+        """Release cached panel references."""
+        self.clear_cache()
         return None
 
     def __enter__(self) -> "CPURenderer":

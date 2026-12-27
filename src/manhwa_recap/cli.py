@@ -89,7 +89,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # prep-prompt
     p_prep = sub.add_parser(
         "prep-prompt",
-        help="Slice panels, build 4-up contact sheets, and export director_prompt.txt.",
+        help="Slice panels, build adaptive contact sheets, and export director_prompt.txt.",
     )
     p_prep.add_argument("source", help="Chapter folder, series folder, .cbz/.zip, or OPDS URI.")
     p_prep.add_argument("--source-id", default=None, help="Explicit ChapterSource plugin id.")

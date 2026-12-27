@@ -201,7 +201,7 @@ def _schema_guide() -> str:
         f'      "mood": "{moods}",\n'
         f'      "camera": null | "{cameras}",\n'
         f'      "vfx": "{vfx}",\n'
-        f'      "sfx": ["{sfx}"],\n'
+        f'      "sfx": [],  // optional subset of: {sfx}\n'
         '      "panel_overrides": {"001_02": {"camera": "punch_in", "vfx": "none", "sfx": []}},\n'
         '      "clip_override": null\n'
         "    }\n"
@@ -257,7 +257,9 @@ def _build_prompt_body(
         "Rules:\n"
         "- Cover EVERY panel ID above once, strictly in reading order.\n"
         "- Put blank/credit/watermark panels in `skip_panels`.\n"
+        "- If an ultra-tall panel appears split across preview tiles labeled `(1/2)`, `(2/2)`, treat them as one single panel ID.\n"
         "- Keep narration punchy, faithful to the artwork and speech bubbles, with smooth transitions.\n"
+        "- Sound effects: leave `sfx` empty (`[]`) on most beats. Only use `impact` or `slash` sparingly for major/important moments (heavy hits, weapon clashes, dramatic reveals). Use `whoosh` for crisp scene/panel transitions where appropriate.\n"
         "- Update `chapter_recap` with a concise cumulative summary for the next batch/chapter.\n"
         "- Add phonetic entries to `pronunciations` for tricky character/place names if helpful."
     )
@@ -321,7 +323,9 @@ def export_combined_director_prompt(
         "- Maintain rolling continuity across chapters via `chapter_recap` and natural transitions.\n"
         "- Cover EVERY panel ID in each chapter once, strictly in reading order.\n"
         "- Put blank/credit/watermark panels in `skip_panels`.\n"
+        "- If an ultra-tall panel appears split across preview tiles labeled `(1/2)`, `(2/2)`, treat them as one single panel ID.\n"
         "- Keep narration punchy, faithful to the artwork and speech bubbles.\n"
+        "- Sound effects: leave `sfx` empty (`[]`) on most beats. Only use `impact` or `slash` sparingly for major/important moments (heavy hits, weapon clashes, dramatic reveals). Use `whoosh` for crisp scene/panel transitions where appropriate.\n"
         "- Add phonetic entries to `pronunciations` for tricky character/place names if helpful."
     )
 

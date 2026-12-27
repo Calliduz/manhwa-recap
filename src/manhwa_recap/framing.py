@@ -193,6 +193,92 @@ def _ease_out_cubic(u: float) -> float:
     return 1.0 - inv * inv * inv
 
 
+def estimate_subject_focus(
+    panel_bgr: np.ndarray,
+    fg_mask: np.ndarray | None = None,
+) -> tuple[float, float]:
+    """Estimate normalized ``(subject_x, subject_y)`` focal point for framing/zooms.
+
+    Uses the foreground cutout mask centroid (biased upward toward faces) when
+    available with >= 2% coverage; otherwise falls back to a fast downscaled
+    Sobel-edge + HSV-saturation saliency centroid.
+    """
+    if panel_bgr is None or panel_bgr.size == 0:
+        return (0.5, 0.45)
+
+    if fg_mask is not None and fg_mask.size > 0:
+        mask_u8 = fg_mask[..., 0] if fg_mask.ndim == 3 else fg_mask
+        mh, mw = mask_u8.shape[:2]
+        if mh > 0 and mw > 0:
+            fg_bool = mask_u8 > 127
+            cov = float(fg_bool.mean())
+            if cov >= 0.02:
+                ys, xs = np.nonzero(fg_bool)
+                cx = float(xs.mean()) / float(mw)
+                cy = (0.35 * float(ys.min()) + 0.65 * float(ys.mean())) / float(mh)
+                return (
+                    max(0.22, min(0.78, cx)),
+                    max(0.18, min(0.75, cy)),
+                )
+
+    img = _to_bgr_uint8(panel_bgr)
+    h, w = img.shape[:2]
+    if h <= 0 or w <= 0:
+        return (0.5, 0.45)
+
+    longest = max(h, w)
+    if longest > 160:
+        scale = 160.0 / float(longest)
+        sw = max(1, int(round(w * scale)))
+        sh = max(1, int(round(h * scale)))
+        small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
+    else:
+        small = img
+        sh, sw = h, w
+
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    grad = gx + gy
+    g_max = float(grad.max())
+    norm_grad = (grad / g_max) if g_max > 1e-5 else np.zeros_like(grad)
+
+    sat = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[..., 1].astype(np.float32) / 255.0
+    saliency = 0.72 * norm_grad + 0.28 * sat
+    saliency = cv2.GaussianBlur(saliency, (15, 15), 0)
+
+    # Suppress outer 5% border strips (gutters/frames).
+    by = max(1, int(round(sh * 0.05)))
+    bx = max(1, int(round(sw * 0.05)))
+    if sh > 2 * by and sw > 2 * bx:
+        saliency[:by, :] = 0.0
+        saliency[-by:, :] = 0.0
+        saliency[:, :bx] = 0.0
+        saliency[:, -bx:] = 0.0
+
+    peak = float(saliency.max())
+    if peak < 1e-3:
+        return (0.5, 0.45)
+
+    thresh = float(np.quantile(saliency, 0.80))
+    weights = np.where(saliency >= max(thresh, 1e-4), saliency, 0.0)
+    total_w = float(weights.sum())
+    if total_w <= 1e-5:
+        return (0.5, 0.45)
+
+    ys = np.arange(sh, dtype=np.float32)[:, None]
+    xs = np.arange(sw, dtype=np.float32)[None, :]
+    sal_x = float((weights * xs).sum() / total_w) / float(sw)
+    sal_y = float((weights * ys).sum() / total_w) / float(sh)
+
+    cx = 0.75 * sal_x + 0.25 * 0.50
+    cy = 0.75 * sal_y + 0.25 * 0.42
+    return (
+        max(0.22, min(0.78, cx)),
+        max(0.18, min(0.75, cy)),
+    )
+
+
 def compute_frame_placement(
     img_w: int,
     img_h: int,

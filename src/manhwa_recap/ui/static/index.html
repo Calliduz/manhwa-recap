@@ -10,22 +10,28 @@
       color-scheme: dark;
       --bg-canvas: #0f1115;
       --bg-surface: #161920;
+      --bg-surface-2: #12151b;
       --bg-control: #1c2029;
       --bg-control-hover: #242936;
       --border-subtle: rgba(255, 255, 255, 0.08);
       --border-strong: rgba(255, 255, 255, 0.16);
       --text-primary: #eef0f4;
-      --text-secondary: #a1a9b8;
-      --text-muted: #848ea1;
+      --text-secondary: #a8b0bf;
+      --text-muted: #8a94a6;
       --accent: #f08c42;
       --accent-hover: #f79d58;
       --accent-soft: rgba(240, 140, 66, 0.14);
+      --accent-border: rgba(240, 140, 66, 0.34);
       --accent-ink: #170e07;
       --ok: #38b780;
       --ok-soft: rgba(56, 183, 128, 0.14);
+      --ok-text: #86e3b9;
       --danger: #ef6461;
       --danger-soft: rgba(239, 100, 97, 0.14);
+      --danger-text: #f7a19f;
       --warn: #e5a93c;
+      --warn-soft: rgba(229, 169, 60, 0.14);
+      --warn-text: #f2cb79;
       --radius-sm: 6px;
       --radius-md: 10px;
       --radius-lg: 14px;
@@ -120,13 +126,13 @@
       place-items: center;
       background: var(--accent-soft);
       color: var(--accent);
-      border: 1px solid rgba(240, 140, 66, 0.3);
+      border: 1px solid var(--accent-border);
       flex-shrink: 0;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: 15px;
+      font-size: 16px;
       font-weight: 650;
       letter-spacing: -0.015em;
       white-space: nowrap;
@@ -148,6 +154,7 @@
       font-size: 12px;
       color: var(--text-secondary);
       white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
 
     .state-dot {
@@ -155,7 +162,7 @@
       height: 7px;
       border-radius: 999px;
       background: var(--text-muted);
-      transition: background-color 200ms var(--ease-out);
+      transition: background-color 180ms var(--ease-out);
     }
 
     .state-dot[data-state="running"] {
@@ -173,18 +180,18 @@
     /* Main workspace layout */
     .workspace {
       display: grid;
-      grid-template-columns: minmax(0, 1.12fr) minmax(320px, 0.88fr);
+      grid-template-columns: minmax(0, 1.15fr) minmax(330px, 0.85fr);
       gap: 28px;
-      max-width: 1280px;
+      max-width: 1320px;
       margin: 0 auto;
-      padding: 24px 24px 40px;
+      padding: 22px 24px 48px;
       align-items: start;
     }
 
     .controls-col {
       display: flex;
       flex-direction: column;
-      gap: 0;
+      min-width: 0;
     }
 
     .section {
@@ -193,13 +200,13 @@
     }
 
     .section:first-child {
-      padding-top: 0;
+      padding-top: 4px;
       border-top: 0;
     }
 
     .section-head {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
       gap: 12px;
       margin-bottom: 14px;
@@ -208,7 +215,7 @@
     .section-head h2 {
       margin: 0;
       font-size: 14px;
-      font-weight: 600;
+      font-weight: 620;
       letter-spacing: -0.01em;
       color: var(--text-primary);
     }
@@ -238,8 +245,16 @@
     label.field-label,
     .field-label {
       font-size: 12px;
-      font-weight: 500;
+      font-weight: 550;
       color: var(--text-secondary);
+    }
+
+    .field-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
     }
 
     input[type="text"],
@@ -257,7 +272,7 @@
       font-family: var(--font-sans);
       font-size: 13px;
       caret-color: var(--accent);
-      transition-property: background-color, border-color;
+      transition-property: background-color, border-color, opacity;
       transition-duration: 150ms;
       transition-timing-function: var(--ease-out);
     }
@@ -268,7 +283,8 @@
       font-size: 12px;
     }
 
-    input::placeholder {
+    input::placeholder,
+    textarea::placeholder {
       color: var(--text-muted);
     }
 
@@ -281,6 +297,34 @@
     .input-row > input[type="text"] {
       flex: 1;
       min-width: 0;
+    }
+
+    /* Recent source chip */
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    .source-chip {
+      min-height: 28px;
+      padding: 0 10px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      max-width: 100%;
+    }
+
+    .source-chip span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 280px;
     }
 
     /* Segmented toggle controls */
@@ -296,73 +340,6 @@
 
     .segmented.cols-3 {
       grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-
-    .estimate-strip {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px 16px;
-      padding: 10px 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-surface);
-      font-size: 12px;
-      color: var(--text-secondary);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .estimate-strip strong {
-      color: var(--text-primary);
-      font-weight: 600;
-    }
-
-    .estimate-meta {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--text-muted);
-    }
-
-    .prompt-box {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      padding: 12px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-surface);
-    }
-
-    .prompt-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .range-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      margin-top: 8px;
-    }
-
-    .range-row input[type="number"] {
-      width: 78px;
-      min-height: 30px;
-      padding: 4px 8px;
-      font-family: var(--font-mono);
-      font-size: 12px;
-    }
-
-    textarea.code-input {
-      min-height: 112px;
-      resize: vertical;
-      line-height: 1.45;
-      font-family: var(--font-mono);
-      font-size: 12px;
     }
 
     .seg-option {
@@ -406,6 +383,234 @@
 
     .seg-option:active {
       transform: scale(0.97);
+    }
+
+    /* TTS dimmed state when BYO audio is attached */
+    .tts-group {
+      display: contents;
+    }
+
+    .tts-field {
+      transition: opacity 180ms var(--ease-out);
+    }
+
+    .tts-field[data-bypassed="true"] {
+      opacity: 0.48;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 550;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      background: var(--bg-control);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .status-pill[data-tone="ok"] {
+      background: var(--ok-soft);
+      color: var(--ok-text);
+      border-color: rgba(56, 183, 128, 0.3);
+    }
+
+    .status-pill[data-tone="accent"] {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      border-color: var(--accent-border);
+    }
+
+    .status-pill[data-tone="warn"] {
+      background: var(--warn-soft);
+      color: var(--warn-text);
+      border-color: rgba(229, 169, 60, 0.32);
+    }
+
+    .status-pill[data-tone="error"] {
+      background: var(--danger-soft);
+      color: var(--danger-text);
+      border-color: rgba(239, 100, 97, 0.32);
+    }
+
+    /* Chapter range + bulk split panel */
+    .range-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 8px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .range-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .range-row input[type="number"] {
+      width: 74px;
+      min-height: 30px;
+      padding: 4px 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Bulk staged archive list */
+    .bulk-list-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .bulk-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 184px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .bulk-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-control);
+      border: 1px solid var(--border-subtle);
+      min-width: 0;
+    }
+
+    .bulk-item-name {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .bulk-item-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .estimate-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .estimate-strip strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .estimate-meta {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .prompt-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+    }
+
+    .prompt-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    textarea.code-input {
+      min-height: 112px;
+      resize: vertical;
+      line-height: 1.45;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    /* Copy button with inline role="status" feedback bubble */
+    .copy-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .copy-button .icon-check {
+      display: none;
+    }
+
+    .copy-button[data-copied] .icon-copy {
+      display: none;
+    }
+
+    .copy-button[data-copied] .icon-check {
+      display: block;
+      color: var(--ok-text);
+    }
+
+    .copy-button[data-failed] {
+      border-color: rgba(239, 100, 97, 0.45);
+      color: var(--danger-text);
+    }
+
+    .copy-tip {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ok-text);
+      opacity: 0;
+      transition: opacity 160ms var(--ease-out);
+      white-space: nowrap;
+    }
+
+    .copy-button[data-copied] + .copy-tip {
+      opacity: 1;
+      color: var(--ok-text);
+    }
+
+    .copy-button[data-failed] + .copy-tip {
+      opacity: 1;
+      color: var(--danger-text);
     }
 
     /* Checkbox row */
@@ -483,13 +688,19 @@
     button.danger {
       background: var(--danger-soft);
       border-color: rgba(239, 100, 97, 0.3);
-      color: #f69593;
+      color: var(--danger-text);
     }
 
     button.compact {
       min-height: 30px;
       padding: 0 10px;
       font-size: 12px;
+    }
+
+    button.icon-btn {
+      min-width: 28px;
+      min-height: 28px;
+      padding: 0 6px;
     }
 
     button svg {
@@ -531,16 +742,19 @@
         border-color: var(--border-strong);
         background: #1a1e27;
       }
+      .queue-item:hover {
+        border-color: var(--border-strong);
+      }
     }
 
-    /* Drag-and-drop upload zone */
+    /* Drag-and-drop upload zones */
     .dropzone {
       position: relative;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 14px 16px;
+      padding: 13px 15px;
       border-radius: var(--radius-md);
       border: 1px dashed var(--border-strong);
       background: var(--bg-surface);
@@ -581,30 +795,14 @@
       font-size: 13px;
       font-weight: 550;
       color: var(--text-primary);
-    }
-
-    .dropzone-sub {
-      font-size: 12px;
-      color: var(--text-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .file-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: var(--ok-soft);
-      color: #7ee0b4;
+    .dropzone-sub {
       font-size: 12px;
-      font-family: var(--font-mono);
-      max-width: 100%;
-    }
-
-    .file-pill span {
+      color: var(--text-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -618,7 +816,19 @@
       pointer-events: none;
     }
 
-    /* Collapsible details (pronunciation dict, advanced output) */
+    .visually-hidden {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    /* Collapsible details */
     details.disclosure {
       margin-top: 12px;
       border-top: 1px solid var(--border-subtle);
@@ -668,44 +878,92 @@
       align-items: center;
     }
 
-    /* Primary action row */
+    /* Composer action bar */
     .render-bar {
+      position: sticky;
+      bottom: 0;
+      z-index: 10;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding-top: 18px;
+      padding: 14px 0 8px;
+      margin-top: 4px;
       border-top: 1px solid var(--border-subtle);
+      background: linear-gradient(to top, var(--bg-canvas) 78%, rgba(15, 17, 21, 0));
     }
 
     .render-meta {
       font-size: 12px;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    /* Right column: Preview monitor + progress */
+    .render-bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Right rail: Compact adaptive preview + live render queue */
     .monitor-col {
       position: sticky;
-      top: 76px;
+      top: 72px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .monitor-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .monitor-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .monitor-card-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .monitor-frame {
       position: relative;
       width: 100%;
-      max-width: 340px;
-      aspect-ratio: 9 / 16;
-      margin: 0 auto;
-      border-radius: var(--radius-lg);
+      min-height: 148px;
+      border-radius: var(--radius-md);
       background: #0a0c10;
       border: 1px solid var(--border-subtle);
       overflow: hidden;
       display: grid;
       place-items: center;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    .monitor-frame[data-has-video="true"] {
+      max-width: 260px;
+      aspect-ratio: 9 / 16;
+      min-height: 0;
+      margin: 0 auto;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
     }
 
     .monitor-frame video {
@@ -720,37 +978,77 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 10px;
-      padding: 24px;
+      gap: 6px;
+      padding: 20px;
       text-align: center;
       color: var(--text-muted);
     }
 
     .monitor-empty svg {
-      width: 32px;
-      height: 32px;
-      opacity: 0.6;
+      width: 26px;
+      height: 26px;
+      opacity: 0.65;
     }
 
     .monitor-empty strong {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 550;
       color: var(--text-secondary);
     }
 
     .monitor-empty span {
       font-size: 12px;
-      font-family: var(--font-mono);
+      color: var(--text-muted);
     }
 
-    /* Progress panel */
-    .progress-panel {
+    /* Render Queue panel */
+    .queue-panel {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
       padding: 14px 16px;
-      border-radius: var(--radius-md);
+      border-radius: var(--radius-lg);
       background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .queue-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .queue-head-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .queue-head h2 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 620;
+      color: var(--text-primary);
+    }
+
+    .queue-summary {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Active progress box */
+    .progress-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface-2);
       border: 1px solid var(--border-subtle);
     }
 
@@ -762,10 +1060,13 @@
     }
 
     .progress-stage {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       color: var(--text-primary);
       text-transform: capitalize;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .progress-numbers {
@@ -776,12 +1077,11 @@
       white-space: nowrap;
     }
 
-    /* Accessible styled native <progress> */
     progress#render-progress {
       appearance: none;
       border: 0 solid;
       width: 100%;
-      height: 8px;
+      height: 7px;
       border-radius: 999px;
       background: #232834;
       overflow: clip;
@@ -807,14 +1107,14 @@
     progress#render-progress::-webkit-progress-value {
       background: var(--progress-bar-fill);
       border-radius: var(--progress-bar-radius);
-      transition: inline-size 250ms var(--ease-out);
+      transition: inline-size 220ms var(--ease-out);
       animation: var(--progress-bar-animation, revert-rule);
     }
 
     progress#render-progress::-moz-progress-bar {
       background: var(--progress-bar-fill);
       border-radius: var(--progress-bar-radius);
-      transition: inline-size 250ms var(--ease-out);
+      transition: inline-size 220ms var(--ease-out);
       animation: var(--progress-bar-animation, revert-rule);
     }
 
@@ -838,18 +1138,18 @@
 
     .progress-status {
       margin: 0;
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text-secondary);
-      min-height: 18px;
+      min-height: 16px;
       word-break: break-word;
     }
 
     .progress-status[data-tone="error"] {
-      color: #f69593;
+      color: var(--danger-text);
     }
 
     .progress-status[data-tone="done"] {
-      color: #7ee0b4;
+      color: var(--ok-text);
     }
 
     .progress-footer {
@@ -858,18 +1158,80 @@
       justify-content: space-between;
       gap: 10px;
       font-family: var(--font-mono);
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
     }
 
-    .progress-actions {
+    /* Queue job list */
+    .queue-list {
       display: flex;
-      align-items: center;
+      flex-direction: column;
       gap: 8px;
+      max-height: 360px;
+      overflow-y: auto;
+      padding-right: 2px;
     }
 
-    /* Script export note */
+    .queue-empty {
+      padding: 16px 12px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      border-radius: var(--radius-md);
+      border: 1px dashed var(--border-subtle);
+    }
+
+    .queue-item {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px 11px;
+      border-radius: var(--radius-md);
+      background: var(--bg-control);
+      border: 1px solid var(--border-subtle);
+      transition: border-color 150ms var(--ease-out);
+    }
+
+    .queue-item[data-status="running"] {
+      border-color: var(--accent-border);
+      background: rgba(240, 140, 66, 0.06);
+    }
+
+    .queue-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .queue-item-title {
+      font-size: 12.5px;
+      font-weight: 580;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .queue-item-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .queue-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Inline notes */
     .inline-note {
       margin-top: 6px;
       font-size: 12px;
@@ -877,11 +1239,91 @@
     }
 
     .inline-note[data-tone="error"] {
-      color: #f69593;
+      color: var(--danger-text);
     }
 
     .inline-note[data-tone="ok"] {
-      color: #7ee0b4;
+      color: var(--ok-text);
+    }
+
+    /* Persistent accessible toast notifications */
+    .toast-region {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: min(380px, calc(100vw - 32px));
+      pointer-events: none;
+    }
+
+    .toast-item {
+      pointer-events: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0;
+      padding: 11px 13px;
+      border-radius: var(--radius-md);
+      background: #1d222c;
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+      font-size: 12.5px;
+      line-height: 1.4;
+      opacity: 1;
+      transform: translateY(0);
+      transition-property: opacity, transform, display, overlay;
+      transition-duration: 200ms;
+      transition-timing-function: var(--ease-out);
+      transition-behavior: allow-discrete;
+    }
+
+    .toast-item[popover] {
+      position: static;
+      inset: auto;
+      width: auto;
+      height: auto;
+    }
+
+    .toast-item[data-tone="ok"] {
+      border-color: rgba(56, 183, 128, 0.4);
+    }
+
+    .toast-item[data-tone="error"] {
+      border-color: rgba(239, 100, 97, 0.45);
+    }
+
+    @starting-style {
+      .toast-item {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+    }
+
+    .toast-item[data-closing="true"] {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+
+    .toast-copy {
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .toast-close {
+      min-height: 24px;
+      min-width: 24px;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      font-size: 14px;
+      line-height: 1;
     }
 
     /* Native <dialog> settings drawer */
@@ -1007,7 +1449,7 @@
 
     .key-badge[data-configured="true"] {
       background: var(--ok-soft);
-      color: #7ee0b4;
+      color: var(--ok-text);
     }
 
     .drawer-foot {
@@ -1019,21 +1461,17 @@
       border-top: 1px solid var(--border-subtle);
     }
 
-    /* Hidden utility */
     [hidden] {
       display: none !important;
     }
 
-    @media (max-width: 920px) {
+    @media (max-width: 960px) {
       .workspace {
         grid-template-columns: minmax(0, 1fr);
-        padding: 18px 16px 36px;
+        padding: 18px 16px 40px;
       }
       .monitor-col {
         position: static;
-      }
-      .monitor-frame {
-        max-width: 280px;
       }
       .field-grid {
         grid-template-columns: minmax(0, 1fr);
@@ -1043,6 +1481,9 @@
       }
       .segmented.cols-3 {
         grid-template-columns: minmax(0, 1fr);
+      }
+      .render-bar {
+        flex-wrap: wrap;
       }
     }
 
@@ -1061,6 +1502,9 @@
       button:active:not(:disabled),
       .seg-option:active,
       .dropzone:active {
+        transform: none !important;
+      }
+      .toast-item {
         transform: none !important;
       }
     }
@@ -1100,112 +1544,107 @@
       <section class="section" aria-labelledby="sec-source">
         <div class="section-head">
           <h2 id="sec-source">Source</h2>
-          <span class="section-hint">Folder, series, archive, or OPDS</span>
+          <span class="section-hint">Single chapter, series folder, or multiple archives</span>
         </div>
         <div class="field-grid">
+          <div class="field span-2">
+            <span class="field-label">Drop one or more chapter archives (.cbz / .zip)</span>
+            <div class="dropzone" id="archive-dropzone" role="button" tabindex="0" aria-label="Upload one or more CBZ or ZIP archives">
+              <div class="dropzone-main">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 16V4"/>
+                    <path d="M7.5 8.5L12 4l4.5 4.5"/>
+                    <path d="M4 16v2.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V16"/>
+                  </svg>
+                </div>
+                <div class="dropzone-copy">
+                  <div class="dropzone-title" id="archive-dz-title">Drop .cbz / .zip archives here</div>
+                  <div class="dropzone-sub" id="archive-dz-sub">Select multiple files at once to bulk-queue chapters</div>
+                </div>
+              </div>
+              <button type="button" class="compact" id="source-archive-btn">Browse</button>
+              <input type="file" id="source-archive-input" class="sr-only-input" accept=".cbz,.zip" multiple>
+            </div>
+
+            <div id="bulk-files-wrap" class="bulk-list-wrap" hidden>
+              <div class="field-head-row">
+                <span class="field-label" id="bulk-files-count">0 archives staged</span>
+                <button type="button" class="compact ghost" id="bulk-clear-btn">Clear all</button>
+              </div>
+              <div class="bulk-list" id="bulk-files-list"></div>
+            </div>
+          </div>
+
           <div class="field">
             <label class="field-label" for="source-type">Source provider</label>
             <select id="source-type" name="source_id">
               <option value="">Auto-detect</option>
             </select>
           </div>
+
           <div class="field">
-            <label class="field-label" for="source-archive-btn">Import archive</label>
-            <button type="button" id="source-archive-btn">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 16V4"/>
-                <path d="M7.5 8.5L12 4l4.5 4.5"/>
-                <path d="M4 16v2.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V16"/>
-              </svg>
-              Upload .cbz / .zip
-            </button>
-            <input type="file" id="source-archive-input" class="sr-only-input" accept=".cbz,.zip">
-          </div>
-          <div class="field span-2">
-            <label class="field-label" for="source-uri">Chapter folder, series directory, .cbz/.zip, or OPDS URI</label>
+            <label class="field-label" for="source-uri">Or paste folder / archive / OPDS path</label>
             <div class="input-row">
               <input
                 type="text"
                 id="source-uri"
                 name="source"
                 class="mono"
-                placeholder="C:\Manhwa\SoloLeveling\ch01  or  SeriesPack.zip"
-                required
+                placeholder="C:\Manhwa\SoloLeveling"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
               >
               <button type="button" id="inspect-source-btn">Inspect</button>
             </div>
-            <div id="archive-status" class="inline-note" hidden></div>
-            <div id="chapter-range-wrap" class="range-row" hidden>
-              <span class="field-label" style="margin:0;">Chapters</span>
-              <input type="number" id="chapter-start" min="1" value="1" aria-label="First chapter">
-              <span class="inline-note" style="margin:0;">to</span>
-              <input type="number" id="chapter-end" min="1" value="1" aria-label="Last chapter">
-              <button type="button" class="compact ghost" id="range-ch1-btn">Ch 1 only</button>
-              <button type="button" class="compact ghost" id="range-all-btn">All</button>
-            </div>
           </div>
-        </div>
-      </section>
 
-      <!-- Render settings -->
-      <section class="section" aria-labelledby="sec-render">
-        <div class="section-head">
-          <h2 id="sec-render">Render</h2>
-          <span class="section-hint">Strictly 9:16 vertical MP4</span>
-        </div>
-        <div class="field-grid">
-          <div class="field">
-            <span class="field-label">Mode</span>
-            <div class="segmented" role="radiogroup" aria-label="Render mode">
-              <label class="seg-option">
-                <input type="radio" name="mode" value="recap" checked>
-                Recap — Fast 1-Hour
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="mode" value="cinematic">
-                Cinematic 2.5D
-              </label>
+          <div class="field span-2" id="source-feedback-wrap" hidden>
+            <div id="archive-status" class="inline-note" style="margin-top:0;"></div>
+          </div>
+
+          <div class="field span-2" id="recent-source-wrap" hidden>
+            <div class="chip-row">
+              <button type="button" class="source-chip" id="reuse-source-btn">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8"/>
+                  <path d="M3 3v5h5"/>
+                </svg>
+                <span id="reuse-source-label">Reuse last source</span>
+              </button>
             </div>
           </div>
-          <div class="field">
-            <span class="field-label">Quality</span>
-            <div class="segmented" role="radiogroup" aria-label="Resolution quality">
-              <label class="seg-option">
-                <input type="radio" name="quality" value="hq" checked>
-                1080×1920
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="quality" value="fast">
-                720×1280 Fast
-              </label>
+
+          <div class="field span-2" id="chapter-range-wrap" hidden>
+            <div class="range-panel">
+              <div class="range-row">
+                <span class="field-label" style="margin:0;">Chapters</span>
+                <input type="number" id="chapter-start" min="1" value="1" aria-label="First chapter">
+                <span class="inline-note" style="margin:0;">to</span>
+                <input type="number" id="chapter-end" min="1" value="1" aria-label="Last chapter">
+                <button type="button" class="compact ghost" id="range-ch1-btn">Ch 1 only</button>
+                <button type="button" class="compact ghost" id="range-all-btn">All</button>
+              </div>
+              <div class="field-head-row" style="gap:12px;">
+                <div class="segmented" role="radiogroup" aria-label="Multi-chapter queue mode" style="min-width:250px;">
+                  <label class="seg-option">
+                    <input type="radio" name="queue_mode" value="single" checked>
+                    Single video
+                  </label>
+                  <label class="seg-option">
+                    <input type="radio" name="queue_mode" value="bulk">
+                    Bulk queue
+                  </label>
+                </div>
+                <div class="range-row" id="chapters-per-job-wrap" hidden style="margin:0;">
+                  <label class="field-label" for="chapters-per-job" style="margin:0;">Chapters / video</label>
+                  <input type="number" id="chapters-per-job" min="1" value="1">
+                  <span class="estimate-meta" id="bulk-job-count-hint"></span>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="field">
-            <label class="field-label" for="encoder-select">Encoder</label>
-            <select id="encoder-select" name="encoder">
-              <option value="auto">Auto (QSV / x264)</option>
-              <option value="qsv">Intel QSV Hardware</option>
-              <option value="x264">CPU x264</option>
-            </select>
-          </div>
-          <div class="field">
-            <label class="field-label" for="output-path">Output MP4 path (optional)</label>
-            <input type="text" id="output-path" name="output" class="mono" placeholder="Auto next to source">
-          </div>
-        </div>
-        <div class="toggle-row">
-          <label class="check-label">
-            <input type="checkbox" id="opt-captions" checked>
-            Burn captions + .srt
-          </label>
-          <label class="check-label">
-            <input type="checkbox" id="opt-karaoke" checked>
-            Active-word highlight
-          </label>
-          <label class="check-label">
-            <input type="checkbox" id="opt-resume">
-            Resume checkpoints
-          </label>
         </div>
       </section>
 
@@ -1213,18 +1652,18 @@
       <section class="section" aria-labelledby="sec-audio">
         <div class="section-head">
           <h2 id="sec-audio">Script &amp; Voiceover</h2>
-          <span class="section-hint">Gemini script, TTS, or BYO audio</span>
+          <span class="status-pill" id="tts-bypass-pill" data-tone="ok" hidden>BYO active · TTS bypassed</span>
         </div>
         <div class="field-grid">
           <div class="field span-2">
             <span class="field-label">Script source</span>
             <div class="segmented cols-3" role="radiogroup" aria-label="Script source">
               <label class="seg-option">
-                <input type="radio" name="script_mode" value="gemini" checked>
+                <input type="radio" name="script_mode" value="gemini">
                 Gemini API
               </label>
               <label class="seg-option">
-                <input type="radio" name="script_mode" value="prompt">
+                <input type="radio" name="script_mode" value="prompt" checked>
                 Recap Prompt (No Key)
               </label>
               <label class="seg-option">
@@ -1243,8 +1682,20 @@
 
               <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
                 <div class="prompt-actions">
-                  <select id="prep-chapter-select" aria-label="Prepared chapter" style="max-width:240px;" hidden></select>
-                  <button type="button" class="compact" id="copy-prompt-btn">Copy Prompt</button>
+                  <select id="prep-chapter-select" aria-label="Prepared chapter" style="max-width:260px;" hidden></select>
+                  <span class="copy-wrap">
+                    <button type="button" class="compact copy-button" data-copy-target="prep-prompt-text" aria-label="Copy director prompt">
+                      <svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="11" height="11" rx="2"/>
+                        <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+                      </svg>
+                      <svg class="icon-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                      </svg>
+                      <span>Copy Prompt</span>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
                   <button type="button" class="compact" id="open-sheets-btn">Open Contact Sheets</button>
                   <span id="prep-chapter-meta" class="estimate-meta"></span>
                 </div>
@@ -1255,7 +1706,7 @@
               </div>
 
               <div class="field" style="margin-top:4px;">
-                <label class="field-label" for="paste-script-json">Paste JSON returned by Gemini / ChatGPT / Claude (supports single object or multi-chapter array)</label>
+                <label class="field-label" for="paste-script-json">Paste JSON returned by Gemini / ChatGPT / Claude (single object or array)</label>
                 <textarea
                   id="paste-script-json"
                   class="code-input"
@@ -1286,46 +1737,27 @@
 
           <div class="field span-2" id="vo-script-wrap" hidden>
             <div class="prompt-box">
-              <span class="field-label" style="margin:0;">Voiceover script (paste into Google AI Studio TTS, then drop audio below)</span>
+              <span class="field-label" style="margin:0;">Voiceover script (paste into external TTS, then drop audio below)</span>
               <div class="prompt-actions">
-                <button type="button" class="compact" id="copy-vo-script-btn">Copy Voiceover Script</button>
+                <span class="copy-wrap">
+                  <button type="button" class="compact copy-button" data-copy-target="vo-script-preview" aria-label="Copy voiceover script">
+                    <svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="11" height="11" rx="2"/>
+                      <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+                    </svg>
+                    <svg class="icon-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                    </svg>
+                    <span>Copy Voiceover Script</span>
+                  </button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
                 <button type="button" class="compact ghost" id="download-vo-script-btn">Download script.txt</button>
               </div>
               <details class="disclosure" style="margin-top:0; padding-top:6px;">
                 <summary>Preview voiceover text</summary>
                 <textarea id="vo-script-preview" class="code-input" readonly rows="4" style="margin-top:8px;"></textarea>
               </details>
-            </div>
-          </div>
-
-          <div class="field">
-            <label class="field-label" for="tts-provider">TTS provider</label>
-            <select id="tts-provider" name="tts_provider">
-              <option value="edge">Edge TTS (Free)</option>
-              <option value="elevenlabs">ElevenLabs</option>
-              <option value="fish">Fish Audio</option>
-              <option value="kokoro">Kokoro (Local ONNX)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label class="field-label" for="tts-voice">Voice</label>
-            <select id="tts-voice" name="tts_voice">
-              <option value="">Loading voices…</option>
-            </select>
-          </div>
-
-          <div class="field span-2" id="tts-model-wrap" hidden>
-            <label class="field-label" for="tts-model">ElevenLabs model</label>
-            <select id="tts-model" name="tts_model">
-              <option value="eleven_flash_v2_5" selected>Flash v2.5 (0.5 credits/char · 50% cheaper)</option>
-              <option value="eleven_multilingual_v2">Multilingual v2 (1.0 credit/char · Max expressiveness)</option>
-            </select>
-          </div>
-
-          <div class="field span-2" id="elevenlabs-estimate-wrap" hidden>
-            <div class="estimate-strip" role="status" aria-live="polite">
-              <span id="elevenlabs-estimate-main">Estimated credits: —</span>
-              <span class="estimate-meta" id="elevenlabs-estimate-sub">Based on typical 1,500–2,000 chars/chapter</span>
             </div>
           </div>
 
@@ -1350,8 +1782,39 @@
             </div>
           </div>
 
+          <div class="field tts-field" data-tts-field>
+            <label class="field-label" for="tts-provider">TTS provider</label>
+            <select id="tts-provider" name="tts_provider">
+              <option value="edge">Edge TTS (Free)</option>
+              <option value="elevenlabs">ElevenLabs</option>
+              <option value="fish">Fish Audio</option>
+              <option value="kokoro">Kokoro (Local ONNX)</option>
+            </select>
+          </div>
+          <div class="field tts-field" data-tts-field>
+            <label class="field-label" for="tts-voice">Voice</label>
+            <select id="tts-voice" name="tts_voice">
+              <option value="">Loading voices…</option>
+            </select>
+          </div>
+
+          <div class="field span-2 tts-field" id="tts-model-wrap" data-tts-field hidden>
+            <label class="field-label" for="tts-model">ElevenLabs model</label>
+            <select id="tts-model" name="tts_model">
+              <option value="eleven_flash_v2_5" selected>Flash v2.5 (0.5 credits/char · 50% cheaper)</option>
+              <option value="eleven_multilingual_v2">Multilingual v2 (1.0 credit/char · Max expressiveness)</option>
+            </select>
+          </div>
+
+          <div class="field span-2" id="elevenlabs-estimate-wrap" hidden>
+            <div class="estimate-strip" role="status" aria-live="polite">
+              <span id="elevenlabs-estimate-main">Estimated credits: —</span>
+              <span class="estimate-meta" id="elevenlabs-estimate-sub">Based on typical 1,500–2,000 chars/chapter</span>
+            </div>
+          </div>
+
           <div class="field span-2">
-            <label class="field-label" for="bgm-btn">Background music (optional)</label>
+            <label class="field-label" for="bgm-btn">Background music (optional, kept across queued chapters)</label>
             <div class="input-row">
               <button type="button" id="bgm-btn">Choose BGM track</button>
               <input type="file" id="bgm-file-input" class="sr-only-input" accept=".mp3,.wav,.ogg,.flac,.m4a">
@@ -1375,51 +1838,136 @@
         </details>
       </section>
 
+      <!-- Render & Output -->
+      <section class="section" aria-labelledby="sec-render">
+        <div class="section-head">
+          <h2 id="sec-render">Render &amp; Output</h2>
+          <span class="section-hint">9:16 vertical MP4 · kept across chapters</span>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <span class="field-label">Mode</span>
+            <div class="segmented" role="radiogroup" aria-label="Render mode">
+              <label class="seg-option">
+                <input type="radio" name="mode" value="recap" checked>
+                Recap — Fast
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="mode" value="cinematic">
+                Cinematic 2.5D
+              </label>
+            </div>
+          </div>
+          <div class="field">
+            <span class="field-label">Quality</span>
+            <div class="segmented" role="radiogroup" aria-label="Resolution quality">
+              <label class="seg-option">
+                <input type="radio" name="quality" value="hq" checked>
+                1080×1920
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="quality" value="fast">
+                720×1280 Fast
+              </option>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="encoder-select">Encoder</label>
+            <select id="encoder-select" name="encoder">
+              <option value="auto">Auto (QSV / x264)</option>
+              <option value="qsv">Intel QSV Hardware</option>
+              <option value="x264">CPU x264</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="output-path">Output path / folder (optional)</label>
+            <input type="text" id="output-path" name="output" class="mono" placeholder="Auto next to source" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+        </div>
+        <div class="toggle-row">
+          <label class="check-label">
+            <input type="checkbox" id="opt-captions" checked>
+            Burn captions + .srt
+          </label>
+          <label class="check-label">
+            <input type="checkbox" id="opt-karaoke" checked>
+            Active-word highlight
+          </label>
+          <label class="check-label">
+            <input type="checkbox" id="opt-resume">
+            Resume checkpoints
+          </label>
+        </div>
+      </section>
+
       <div class="render-bar">
         <span class="render-meta" id="preset-summary">Recap · 1080×1920 · Auto</span>
-        <button type="submit" class="primary" id="render-btn">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M8 5.5v13l10.5-6.5z"/>
-          </svg>
-          Render Video
-        </button>
+        <div class="render-bar-actions">
+          <button type="button" class="ghost" id="clear-composer-btn">Clear</button>
+          <button type="submit" class="primary" id="render-btn">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M8 5.5v13l10.5-6.5z"/>
+            </svg>
+            <span id="render-btn-label">Add to Queue</span>
+          </button>
+        </div>
       </div>
     </form>
 
-    <!-- Right column: Preview monitor + live SSE progress -->
-    <aside class="monitor-col" aria-label="Render preview and progress">
-      <div class="monitor-frame" id="monitor-frame">
-        <div class="monitor-empty" id="monitor-empty">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="6" y="2.5" width="12" height="19" rx="2"/>
-            <path d="M9.5 12h5"/>
-            <path d="M12 9.5v5"/>
-          </svg>
-          <strong>Preview monitor</strong>
-          <span>9:16 vertical output</span>
+    <!-- Right rail: Compact adaptive preview + live sequential render queue -->
+    <aside class="monitor-col" aria-label="Render queue and preview">
+      <div class="monitor-card">
+        <div class="monitor-card-head">
+          <span class="monitor-card-title" id="monitor-title">Preview monitor</span>
+          <button type="button" class="compact ghost" id="open-preview-folder-btn" hidden>Open Folder</button>
         </div>
-        <video id="preview-video" controls playsinline preload="metadata" hidden></video>
+        <div class="monitor-frame" id="monitor-frame" data-has-video="false">
+          <div class="monitor-empty" id="monitor-empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="2.5" width="12" height="19" rx="2"/>
+              <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
+            </svg>
+            <strong>9:16 preview appears here</strong>
+            <span>Click Preview on any completed queue job</span>
+          </div>
+          <video id="preview-video" controls playsinline preload="metadata" hidden></video>
+        </div>
       </div>
 
-      <section class="progress-panel" aria-label="Render progress">
-        <div class="progress-top">
-          <span class="progress-stage" id="prog-stage">Idle</span>
-          <span class="progress-numbers" id="prog-count">—</span>
-        </div>
-        <progress id="render-progress" value="0" max="100" aria-label="Render completion"></progress>
-        <p class="progress-status" id="prog-message" role="status" aria-live="polite">
-          Select a chapter source and click Render Video to begin.
-        </p>
-        <div class="progress-footer">
-          <span id="prog-time">Elapsed 0:00 · ETA —</span>
-          <div class="progress-actions">
-            <button type="button" class="compact danger" id="cancel-btn" hidden>Cancel</button>
-            <button type="button" class="compact" id="open-folder-btn" hidden>Open Output Folder</button>
+      <section class="queue-panel" id="queue-panel" aria-labelledby="queue-heading">
+        <div class="queue-head">
+          <div class="queue-head-title">
+            <h2 id="queue-heading">Render Queue</h2>
+            <span class="queue-summary" id="queue-summary">Idle</span>
           </div>
+          <button type="button" class="compact ghost" id="clear-finished-btn" hidden>Clear finished</button>
+        </div>
+
+        <div class="progress-box" id="active-progress-box">
+          <div class="progress-top">
+            <span class="progress-stage" id="prog-stage">Idle</span>
+            <span class="progress-numbers" id="prog-count">—</span>
+          </div>
+          <progress id="render-progress" value="0" max="100" aria-label="Active render progress"></progress>
+          <p class="progress-status" id="prog-message" role="status" aria-live="polite">
+            Add a chapter or bulk-queue multiple chapters to begin.
+          </p>
+          <div class="progress-footer">
+            <span id="prog-time">Elapsed 0:00 · ETA —</span>
+            <button type="button" class="compact danger" id="cancel-btn" hidden>Cancel</button>
+          </div>
+        </div>
+
+        <div class="queue-list" id="queue-list">
+          <div class="queue-empty">No jobs queued yet. Chapters render one at a time in order.</div>
         </div>
       </section>
     </aside>
   </main>
+
+  <div class="toast-region" id="toast-region" role="region" aria-label="Notifications"></div>
+  <p class="visually-hidden">Screen reader status announcements</p>
+  <div class="visually-hidden" id="live-announcer" aria-live="polite"></div>
 
   <!-- Native <dialog> Settings drawer -->
   <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
@@ -1478,18 +2026,25 @@
       "use strict";
 
       const state = {
+        jobs: [],
         activeJobId: null,
+        subscribedJobId: null,
         eventSource: null,
-        lastOutputPath: null,
+        previewJobId: null,
+        previewOutputPath: null,
         uploadedScriptPath: null,
         uploadedAudioPath: null,
         uploadedBgmPath: null,
         inspectedChapterCount: 0,
+        lastSource: null,
+        lastSourceId: "",
+        bulkArchives: [], // [{ filename, path, size }]
         prepOutDir: null,
         combinedPromptText: "",
         preppedChapters: [],
         scriptEstimate: null,
         readableScript: "",
+        isSubmitting: false,
       };
 
       const el = (id) => document.getElementById(id);
@@ -1503,10 +2058,20 @@
       const progMessage = el("prog-message");
       const progTime = el("prog-time");
       const cancelBtn = el("cancel-btn");
-      const openFolderBtn = el("open-folder-btn");
       const renderBtn = el("render-btn");
+      const renderBtnLabel = el("render-btn-label");
+      const monitorFrame = el("monitor-frame");
+      const monitorTitle = el("monitor-title");
       const monitorEmpty = el("monitor-empty");
       const previewVideo = el("preview-video");
+      const openPreviewFolderBtn = el("open-preview-folder-btn");
+      const queueList = el("queue-list");
+      const queueSummary = el("queue-summary");
+      const clearFinishedBtn = el("clear-finished-btn");
+      const toastRegion = el("toast-region");
+      const liveAnnouncer = el("live-announcer");
+
+      const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
       function formatDuration(sec) {
         if (sec == null || !Number.isFinite(sec) || sec < 0) return "—";
@@ -1520,9 +2085,190 @@
         return `${m}:${String(rem).padStart(2, "0")}`;
       }
 
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 0) return "";
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      }
+
+      function shortName(pathStr) {
+        if (!pathStr) return "";
+        const parts = pathStr.replace(/\\/g, "/").split("/").filter(Boolean);
+        return parts[parts.length - 1] || pathStr;
+      }
+
+      function announce(message) {
+        if (!message) return;
+        if (typeof document.ariaNotify === "function") {
+          document.ariaNotify(message);
+        } else {
+          liveAnnouncer.textContent = "";
+          requestAnimationFrame(() => {
+            liveAnnouncer.textContent = message;
+          });
+        }
+      }
+
+      function showToast(message, tone = "ok") {
+        if (settingsDialog.open) return;
+        const item = document.createElement("div");
+        item.className = "toast-item";
+        item.dataset.tone = tone;
+        item.setAttribute("role", "status");
+        if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+          item.setAttribute("popover", "manual");
+        }
+
+        const copy = document.createElement("div");
+        copy.className = "toast-copy";
+        copy.textContent = message;
+
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "toast-close";
+        closeBtn.setAttribute("aria-label", "Dismiss notification");
+        closeBtn.textContent = "×";
+
+        let dismissTimer = null;
+        let closed = false;
+
+        const removeToast = () => {
+          if (closed) return;
+          closed = true;
+          clearTimeout(dismissTimer);
+          item.dataset.closing = "true";
+          setTimeout(() => {
+            if (item.matches?.(":popover-open")) {
+              try { item.hidePopover(); } catch { /* ignore */ }
+            }
+            item.remove();
+          }, 210);
+        };
+
+        const scheduleDismiss = () => {
+          clearTimeout(dismissTimer);
+          dismissTimer = setTimeout(removeToast, tone === "error" ? 6500 : 4200);
+        };
+
+        closeBtn.addEventListener("click", removeToast);
+        item.addEventListener("pointerenter", () => clearTimeout(dismissTimer));
+        item.addEventListener("pointerleave", scheduleDismiss);
+        item.addEventListener("focusin", () => clearTimeout(dismissTimer));
+        item.addEventListener("focusout", scheduleDismiss);
+
+        item.append(copy, closeBtn);
+        toastRegion.appendChild(item);
+        if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+          try { item.showPopover(); } catch { /* ignore */ }
+        }
+        announce(message);
+        scheduleDismiss();
+      }
+
+      // Copy button (Modern Web Guidance pattern: icon swap + sibling role="status", never disabled)
+      const copyTimers = new WeakMap();
+      let lastCopyAnnouncement = "";
+
+      function legacyCopyText(text) {
+        const previousFocus = document.activeElement;
+        const field = Object.assign(document.createElement("textarea"), { value: text });
+        field.setAttribute("readonly", "");
+        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        document.body.append(field);
+        field.select();
+        try {
+          return document.execCommand("copy");
+        } finally {
+          field.remove();
+          previousFocus?.focus?.({ preventScroll: true });
+        }
+      }
+
+      function reportCopy(button, ok) {
+        const tip = button.nextElementSibling;
+        clearTimeout(copyTimers.get(button));
+        button.removeAttribute("data-copied");
+        button.removeAttribute("data-failed");
+        let msg = ok ? "Copied" : "Copy failed";
+        if (msg === lastCopyAnnouncement) msg += "\u00A0";
+        lastCopyAnnouncement = msg;
+        if (tip) tip.textContent = "";
+        void button.offsetWidth;
+        button.setAttribute(ok ? "data-copied" : "data-failed", "");
+        requestAnimationFrame(() => {
+          if (tip) tip.textContent = msg;
+        });
+        copyTimers.set(button, setTimeout(() => {
+          button.removeAttribute("data-copied");
+          button.removeAttribute("data-failed");
+          if (tip) tip.textContent = "";
+        }, 2000));
+      }
+
+      for (const btn of document.querySelectorAll(".copy-button")) {
+        btn.addEventListener("click", async () => {
+          const target = el(btn.dataset.copyTarget);
+          if (!target) return;
+          const text = target.matches("input, textarea") ? target.value : (target.innerText || "").trim();
+          if (!text) return;
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(text);
+            } else if (!legacyCopyText(text)) {
+              throw new Error("Copy failed");
+            }
+            reportCopy(btn, true);
+          } catch {
+            try {
+              if (!legacyCopyText(text)) throw new Error("Copy failed");
+              reportCopy(btn, true);
+            } catch {
+              reportCopy(btn, false);
+            }
+          }
+        });
+      }
+
       function setTopbarState(kind, label) {
         topbarDot.dataset.state = kind;
         topbarStatus.textContent = label;
+      }
+
+      function getSelectedChapterRange() {
+        if (state.bulkArchives.length >= 2) {
+          return {
+            chapter_start: null,
+            chapter_end: null,
+            count: state.bulkArchives.length,
+          };
+        }
+        const wrap = el("chapter-range-wrap");
+        if (wrap.hidden) {
+          return {
+            chapter_start: null,
+            chapter_end: null,
+            count: Math.max(1, state.inspectedChapterCount || 1),
+          };
+        }
+        const start = Math.max(1, parseInt(el("chapter-start").value, 10) || 1);
+        const endRaw = parseInt(el("chapter-end").value, 10) || start;
+        const end = Math.max(start, endRaw);
+        return { chapter_start: start, chapter_end: end, count: end - start + 1 };
+      }
+
+      function getPlannedQueueCount() {
+        if (state.bulkArchives.length >= 2) {
+          return state.bulkArchives.length;
+        }
+        const rangeWrap = el("chapter-range-wrap");
+        const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
+        if (!rangeWrap.hidden && qMode === "bulk") {
+          const range = getSelectedChapterRange();
+          const perJob = Math.max(1, parseInt(el("chapters-per-job").value, 10) || 1);
+          return Math.ceil(range.count / perJob);
+        }
+        return 1;
       }
 
       function updatePresetSummary() {
@@ -1535,9 +2281,185 @@
         const encMap = { auto: "Auto", qsv: "QSV", x264: "x264" };
         const enc = encMap[el("encoder-select").value] || "Auto";
         el("preset-summary").textContent = `${mode} · ${res} · ${enc}`;
+
+        const planned = getPlannedQueueCount();
+        const hint = el("bulk-job-count-hint");
+        if (hint) {
+          hint.textContent = planned > 1 ? `→ ${planned} queued jobs` : "→ 1 job";
+        }
+        if (!state.isSubmitting) {
+          if (state.bulkArchives.length >= 2) {
+            renderBtnLabel.textContent = `Queue ${state.bulkArchives.length} Chapters`;
+          } else if (planned > 1) {
+            renderBtnLabel.textContent = `Queue ${planned} Jobs`;
+          } else {
+            renderBtnLabel.textContent = "Add to Queue";
+          }
+        }
       }
 
-      // Top-layer dialog close fallback for browsers without overlay/discrete display transition
+      function syncQueueModeUI() {
+        const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
+        el("chapters-per-job-wrap").hidden = qMode !== "bulk";
+        updatePresetSummary();
+      }
+
+      function syncByoState() {
+        const hasByo = Boolean(state.uploadedAudioPath);
+        el("tts-bypass-pill").hidden = !hasByo;
+        for (const node of document.querySelectorAll("[data-tts-field]")) {
+          node.dataset.bypassed = hasByo ? "true" : "false";
+        }
+        updateElevenLabsEstimate();
+      }
+
+      function syncRecentSourceChip() {
+        const wrap = el("recent-source-wrap");
+        const hasInput = Boolean(el("source-uri").value.trim()) || state.bulkArchives.length > 0;
+        if (state.lastSource && !hasInput) {
+          el("reuse-source-label").textContent = `Reuse last source: ${shortName(state.lastSource)}`;
+          wrap.hidden = false;
+        } else {
+          wrap.hidden = true;
+        }
+      }
+
+      function setSourceFeedback(text, tone = "") {
+        const wrap = el("source-feedback-wrap");
+        const note = el("archive-status");
+        if (!text) {
+          wrap.hidden = true;
+          note.textContent = "";
+          note.dataset.tone = "";
+          return;
+        }
+        wrap.hidden = false;
+        note.dataset.tone = tone;
+        note.textContent = text;
+      }
+
+      function renderBulkArchivesList() {
+        const wrap = el("bulk-files-wrap");
+        const list = el("bulk-files-list");
+        const count = el("bulk-files-count");
+
+        if (state.bulkArchives.length < 2) {
+          wrap.hidden = true;
+          list.innerHTML = "";
+          updatePresetSummary();
+          syncRecentSourceChip();
+          return;
+        }
+
+        wrap.hidden = false;
+        count.textContent = `${state.bulkArchives.length} archives staged (queued in order)`;
+        list.innerHTML = "";
+        state.bulkArchives.forEach((item, idx) => {
+          const row = document.createElement("div");
+          row.className = "bulk-item";
+
+          const name = document.createElement("span");
+          name.className = "bulk-item-name";
+          name.textContent = `${idx + 1}. ${item.filename}`;
+          name.title = item.path;
+
+          const right = document.createElement("div");
+          right.style.display = "flex";
+          right.style.alignItems = "center";
+          right.style.gap = "8px";
+          right.style.flexShrink = "0";
+
+          const size = document.createElement("span");
+          size.className = "bulk-item-meta";
+          size.textContent = formatBytes(item.size);
+
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "compact ghost icon-btn";
+          rm.setAttribute("aria-label", `Remove ${item.filename}`);
+          rm.textContent = "×";
+          rm.addEventListener("click", () => {
+            state.bulkArchives.splice(idx, 1);
+            if (state.bulkArchives.length === 1) {
+              const single = state.bulkArchives[0];
+              state.bulkArchives = [];
+              el("source-uri").value = single.path;
+              el("source-type").value = "archive";
+              el("archive-dz-title").textContent = single.filename;
+              el("archive-dz-sub").textContent = "Loaded — click Inspect or Add to Queue";
+              setSourceFeedback(`Loaded archive: ${single.filename}`, "ok");
+              inspectCurrentSource();
+            } else if (state.bulkArchives.length === 0) {
+              el("archive-dz-title").textContent = "Drop .cbz / .zip archives here";
+              el("archive-dz-sub").textContent = "Select multiple files at once to bulk-queue chapters";
+            }
+            renderBulkArchivesList();
+          });
+
+          right.append(size, rm);
+          row.append(name, right);
+          list.appendChild(row);
+        });
+        updatePresetSummary();
+        syncRecentSourceChip();
+      }
+
+      // Clear chapter-specific composer fields while keeping series/studio defaults
+      function clearChapterComposer({ focusSource = false } = {}) {
+        el("source-uri").value = "";
+        el("source-type").value = "";
+        state.inspectedChapterCount = 0;
+        el("chapter-range-wrap").hidden = true;
+        el("chapter-start").value = "1";
+        el("chapter-end").value = "1";
+        const singleRadio = document.querySelector('input[name="queue_mode"][value="single"]');
+        if (singleRadio) singleRadio.checked = true;
+        el("chapters-per-job").value = "1";
+        el("chapters-per-job-wrap").hidden = true;
+
+        state.bulkArchives = [];
+        renderBulkArchivesList();
+        el("archive-dz-title").textContent = "Drop .cbz / .zip archives here";
+        el("archive-dz-sub").textContent = "Select multiple files at once to bulk-queue chapters";
+        setSourceFeedback("");
+
+        el("output-path").value = "";
+
+        state.prepOutDir = null;
+        state.combinedPromptText = "";
+        state.preppedChapters = [];
+        el("prep-result-wrap").hidden = true;
+        el("prep-prompt-text").value = "";
+        el("prep-chapter-select").innerHTML = "";
+        el("prep-chapter-select").hidden = true;
+        el("prep-chapter-meta").textContent = "";
+        el("prep-prompt-status").dataset.tone = "";
+        el("prep-prompt-status").textContent = "Slices selected chapter(s) with no API key required.";
+
+        el("paste-script-json").value = "";
+        el("pasted-script-status").dataset.tone = "";
+        el("pasted-script-status").textContent = "No script validated yet";
+
+        state.uploadedScriptPath = null;
+        state.scriptEstimate = null;
+        state.readableScript = "";
+        el("script-file-label").textContent = "No file selected";
+        el("script-file-label").dataset.tone = "";
+        el("vo-script-wrap").hidden = true;
+        el("vo-script-preview").value = "";
+
+        state.uploadedAudioPath = null;
+        el("byo-title").textContent = "Drop narration MP3 or WAV here";
+        el("byo-sub").textContent = "Aligned automatically to your beat sheet";
+        el("byo-clear-btn").hidden = true;
+
+        syncByoState();
+        updatePresetSummary();
+        syncRecentSourceChip();
+        if (focusSource) el("source-uri").focus();
+      }
+
+      // Top-layer dialog close fallback
       let supportsDisplayTransition;
       function canTransitionDisplay() {
         if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
@@ -1572,7 +2494,6 @@
         settingsDialog.close();
       }
 
-      // Fallback light-dismiss for browsers without <dialog closedby="any">
       if (!("closedBy" in HTMLDialogElement.prototype)) {
         const isOutside = (e, dlg) => {
           const r = dlg.getBoundingClientRect();
@@ -1613,7 +2534,7 @@
             select.appendChild(opt);
           }
         } catch {
-          // Non-fatal: Auto-detect remains available.
+          // Auto-detect remains available
         }
       }
 
@@ -1664,7 +2585,7 @@
           if (!res.ok) return;
           renderSettingsBadges(await res.json());
         } catch {
-          // Ignore transient read failure
+          // Ignore transient read error
         }
       }
 
@@ -1739,43 +2660,106 @@
         return body;
       }
 
-      // Archive upload button
-      el("source-archive-btn").addEventListener("click", () => el("source-archive-input").click());
-      el("source-archive-input").addEventListener("change", async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const note = el("archive-status");
-        note.hidden = false;
-        note.dataset.tone = "";
-        note.textContent = `Uploading ${file.name}…`;
-        try {
-          const out = await uploadFile(file, "archive");
-          el("source-uri").value = out.path;
-          el("source-type").value = "archive";
-          note.dataset.tone = "ok";
-          note.textContent = `Loaded archive: ${out.filename}`;
-          await inspectCurrentSource();
-        } catch (err) {
-          note.dataset.tone = "error";
-          note.textContent = err.message;
-        }
-        e.target.value = "";
-      });
+      // Single or multi-archive upload handler
+      const archiveDropzone = el("archive-dropzone");
+      const archiveInput = el("source-archive-input");
 
-      function getSelectedChapterRange() {
-        const wrap = el("chapter-range-wrap");
-        if (wrap.hidden) return { chapter_start: null, chapter_end: null, count: Math.max(1, state.inspectedChapterCount || 1) };
-        const start = Math.max(1, parseInt(el("chapter-start").value, 10) || 1);
-        const endRaw = parseInt(el("chapter-end").value, 10) || start;
-        const end = Math.max(start, endRaw);
-        return { chapter_start: start, chapter_end: end, count: end - start + 1 };
+      async function handleArchiveFiles(fileList) {
+        const files = Array.from(fileList || []).filter((f) => /\.(cbz|zip)$/i.test(f.name));
+        if (files.length === 0) {
+          setSourceFeedback("Choose one or more .cbz or .zip files.", "error");
+          return;
+        }
+        files.sort((a, b) => naturalCollator.compare(a.name, b.name));
+        el("archive-dz-title").textContent = files.length === 1
+          ? `Uploading ${files[0].name}…`
+          : `Uploading ${files.length} archives…`;
+        el("archive-dz-sub").textContent = "Please wait…";
+        setSourceFeedback(`Uploading ${files.length} ${files.length === 1 ? "archive" : "archives"}…`);
+
+        const uploaded = [];
+        try {
+          for (const file of files) {
+            const out = await uploadFile(file, "archive");
+            uploaded.push({ filename: out.filename, path: out.path, size: out.size });
+          }
+        } catch (err) {
+          el("archive-dz-title").textContent = "Upload failed";
+          el("archive-dz-sub").textContent = err.message;
+          setSourceFeedback(err.message, "error");
+          return;
+        }
+
+        if (uploaded.length === 1) {
+          state.bulkArchives = [];
+          renderBulkArchivesList();
+          el("source-uri").value = uploaded[0].path;
+          el("source-type").value = "archive";
+          el("archive-dz-title").textContent = uploaded[0].filename;
+          el("archive-dz-sub").textContent = `${formatBytes(uploaded[0].size)} · ready`;
+          setSourceFeedback(`Loaded archive: ${uploaded[0].filename}`, "ok");
+          await inspectCurrentSource();
+        } else {
+          state.bulkArchives = uploaded;
+          el("source-uri").value = "";
+          el("source-type").value = "archive";
+          el("chapter-range-wrap").hidden = true;
+          el("archive-dz-title").textContent = `${uploaded.length} archives ready to queue`;
+          el("archive-dz-sub").textContent = "Sorted naturally · click Queue to add all in order";
+          setSourceFeedback(`Staged ${uploaded.length} archives for bulk queuing.`, "ok");
+          const prepStatus = el("prep-prompt-status");
+          prepStatus.dataset.tone = "ok";
+          prepStatus.textContent = `Ready to slice ${uploaded.length} staged archives — click Generate Prompt & Contact Sheets.`;
+          renderBulkArchivesList();
+          updateElevenLabsEstimate();
+        }
+        syncRecentSourceChip();
       }
 
+      el("source-archive-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        archiveInput.click();
+      });
+      archiveDropzone.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        archiveInput.click();
+      });
+      archiveDropzone.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          archiveInput.click();
+        }
+      });
+      archiveDropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        archiveDropzone.dataset.dragover = "true";
+      });
+      archiveDropzone.addEventListener("dragleave", () => {
+        delete archiveDropzone.dataset.dragover;
+      });
+      archiveDropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        delete archiveDropzone.dataset.dragover;
+        if (e.dataTransfer?.files?.length) handleArchiveFiles(e.dataTransfer.files);
+      });
+      archiveInput.addEventListener("change", (e) => {
+        if (e.target.files?.length) handleArchiveFiles(e.target.files);
+        e.target.value = "";
+      });
+      el("bulk-clear-btn").addEventListener("click", () => {
+        state.bulkArchives = [];
+        renderBulkArchivesList();
+        el("archive-dz-title").textContent = "Drop .cbz / .zip archives here";
+        el("archive-dz-sub").textContent = "Select multiple files at once to bulk-queue chapters";
+        setSourceFeedback("");
+      });
+
       function updateElevenLabsEstimate() {
+        const hasByo = Boolean(state.uploadedAudioPath);
         const isEL = el("tts-provider").value === "elevenlabs";
         el("tts-model-wrap").hidden = !isEL;
-        el("elevenlabs-estimate-wrap").hidden = !isEL;
-        if (!isEL) return;
+        el("elevenlabs-estimate-wrap").hidden = !isEL || hasByo;
+        if (!isEL || hasByo) return;
 
         const model = el("tts-model").value;
         const isFlash = model === "eleven_flash_v2_5";
@@ -1810,11 +2794,16 @@
 
       async function inspectCurrentSource() {
         const src = el("source-uri").value.trim();
-        const note = el("archive-status");
-        if (!src) return;
-        note.hidden = false;
-        note.dataset.tone = "";
-        note.textContent = "Inspecting source…";
+        if (!src) {
+          if (state.bulkArchives.length >= 2) {
+            setSourceFeedback(
+              `Staged ${state.bulkArchives.length} archives ready for prompt generation or bulk queuing.`,
+              "ok"
+            );
+          }
+          return;
+        }
+        setSourceFeedback("Inspecting source…");
         try {
           const res = await fetch("/api/inspect", {
             method: "POST",
@@ -1827,8 +2816,10 @@
           if (data.source_id && !el("source-type").value) {
             el("source-type").value = data.source_id;
           }
-          note.dataset.tone = "ok";
-          note.textContent = `Found ${data.chapter_count} ${data.chapter_count === 1 ? "chapter" : "chapters"} via ${data.label}`;
+          setSourceFeedback(
+            `Found ${data.chapter_count} ${data.chapter_count === 1 ? "chapter" : "chapters"} via ${data.label}`,
+            "ok"
+          );
           const rangeWrap = el("chapter-range-wrap");
           if (data.chapter_count > 1) {
             rangeWrap.hidden = false;
@@ -1840,33 +2831,60 @@
           } else {
             rangeWrap.hidden = true;
           }
+          syncQueueModeUI();
           updateElevenLabsEstimate();
         } catch (err) {
           state.inspectedChapterCount = 0;
           el("chapter-range-wrap").hidden = true;
-          note.dataset.tone = "error";
-          note.textContent = err.message;
+          setSourceFeedback(err.message, "error");
+          updatePresetSummary();
         }
       }
 
       el("inspect-source-btn").addEventListener("click", inspectCurrentSource);
+      el("source-uri").addEventListener("input", () => {
+        if (el("source-uri").value.trim() && state.bulkArchives.length > 0) {
+          state.bulkArchives = [];
+          renderBulkArchivesList();
+        }
+        syncRecentSourceChip();
+      });
+      el("reuse-source-btn").addEventListener("click", () => {
+        if (!state.lastSource) return;
+        el("source-uri").value = state.lastSource;
+        el("source-type").value = state.lastSourceId || "";
+        syncRecentSourceChip();
+        inspectCurrentSource();
+      });
       el("range-ch1-btn").addEventListener("click", () => {
         el("chapter-start").value = "1";
         el("chapter-end").value = "1";
+        updatePresetSummary();
         updateElevenLabsEstimate();
       });
       el("range-all-btn").addEventListener("click", () => {
         el("chapter-start").value = "1";
         el("chapter-end").value = String(Math.max(1, state.inspectedChapterCount || 1));
+        updatePresetSummary();
         updateElevenLabsEstimate();
       });
-      el("chapter-start").addEventListener("input", updateElevenLabsEstimate);
-      el("chapter-end").addEventListener("input", updateElevenLabsEstimate);
+      el("chapter-start").addEventListener("input", () => {
+        updatePresetSummary();
+        updateElevenLabsEstimate();
+      });
+      el("chapter-end").addEventListener("input", () => {
+        updatePresetSummary();
+        updateElevenLabsEstimate();
+      });
+      el("chapters-per-job").addEventListener("input", updatePresetSummary);
+      for (const radio of document.querySelectorAll('input[name="queue_mode"]')) {
+        radio.addEventListener("change", syncQueueModeUI);
+      }
       el("tts-model").addEventListener("change", updateElevenLabsEstimate);
 
       // Script mode toggle, recap prompt workflow & upload
       function syncScriptModePanels() {
-        const mode = document.querySelector('input[name="script_mode"]:checked')?.value || "gemini";
+        const mode = document.querySelector('input[name="script_mode"]:checked')?.value || "prompt";
         el("script-prompt-wrap").hidden = mode !== "prompt";
         el("script-upload-wrap").hidden = mode !== "upload";
       }
@@ -1899,8 +2917,9 @@
 
       el("prep-prompt-btn").addEventListener("click", async () => {
         const source = el("source-uri").value.trim();
+        const hasBulk = state.bulkArchives.length >= 2;
         const status = el("prep-prompt-status");
-        if (!source) {
+        if (!source && !hasBulk) {
           el("source-uri").focus();
           status.dataset.tone = "error";
           status.textContent = "Enter or upload a source path first.";
@@ -1909,18 +2928,26 @@
         const btn = el("prep-prompt-btn");
         btn.disabled = true;
         status.dataset.tone = "";
-        status.textContent = "Slicing panels and generating 4-up contact sheets…";
+        status.textContent = hasBulk
+          ? `Slicing ${state.bulkArchives.length} staged archives and generating adaptive contact sheets…`
+          : "Slicing panels and generating adaptive contact sheets…";
         try {
           const range = getSelectedChapterRange();
+          const payload = hasBulk
+            ? {
+                sources: state.bulkArchives.map((a) => a.path),
+                source_id: "archive",
+              }
+            : {
+                source,
+                source_id: el("source-type").value || null,
+                chapter_start: range.chapter_start,
+                chapter_end: range.chapter_end,
+              };
           const res = await fetch("/api/prep-prompt", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              source,
-              source_id: el("source-type").value || null,
-              chapter_start: range.chapter_start,
-              chapter_end: range.chapter_end,
-            }),
+            body: JSON.stringify(payload),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || `Prep prompt failed (${res.status})`);
@@ -1950,7 +2977,7 @@
             showPreppedChapter("0");
           }
           status.dataset.tone = "ok";
-          status.textContent = `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets in any AI chat.`;
+          status.textContent = `Prepared ${state.preppedChapters.length} ${state.preppedChapters.length === 1 ? "chapter" : "chapters"}. Copy prompt and attach contact sheets.`;
         } catch (err) {
           status.dataset.tone = "error";
           status.textContent = err.message;
@@ -1961,22 +2988,6 @@
 
       el("prep-chapter-select").addEventListener("change", (e) => {
         showPreppedChapter(e.target.value);
-      });
-
-      el("copy-prompt-btn").addEventListener("click", async () => {
-        const text = el("prep-prompt-text").value;
-        if (!text) return;
-        const btn = el("copy-prompt-btn");
-        try {
-          await navigator.clipboard.writeText(text);
-          btn.textContent = "Copied!";
-          setTimeout(() => { btn.textContent = "Copy Prompt"; }, 1600);
-        } catch {
-          el("prep-prompt-text").select();
-          document.execCommand("copy");
-          btn.textContent = "Copied!";
-          setTimeout(() => { btn.textContent = "Copy Prompt"; }, 1600);
-        }
       });
 
       el("open-sheets-btn").addEventListener("click", async () => {
@@ -1994,20 +3005,6 @@
         } catch {
           // Non-fatal
         }
-      });
-
-      el("copy-vo-script-btn").addEventListener("click", async () => {
-        const text = state.readableScript;
-        if (!text) return;
-        const btn = el("copy-vo-script-btn");
-        try {
-          await navigator.clipboard.writeText(text);
-        } catch {
-          el("vo-script-preview").select();
-          document.execCommand("copy");
-        }
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = "Copy Voiceover Script"; }, 1600);
       });
 
       el("download-vo-script-btn").addEventListener("click", () => {
@@ -2101,7 +3098,7 @@
       });
 
       // BYO voiceover drag & drop
-      const dropzone = el("byo-dropzone");
+      const byoDropzone = el("byo-dropzone");
       const byoInput = el("byo-file-input");
       const byoTitle = el("byo-title");
       const byoSub = el("byo-sub");
@@ -2117,34 +3114,36 @@
           byoTitle.textContent = out.filename;
           byoSub.textContent = "Ready — will align with faster-whisper";
           byoClear.hidden = false;
+          syncByoState();
         } catch (err) {
           state.uploadedAudioPath = null;
           byoTitle.textContent = "Upload failed";
           byoSub.textContent = err.message;
           byoClear.hidden = true;
+          syncByoState();
         }
       }
 
-      dropzone.addEventListener("click", (e) => {
+      byoDropzone.addEventListener("click", (e) => {
         if (e.target === byoClear) return;
         byoInput.click();
       });
-      dropzone.addEventListener("keydown", (e) => {
+      byoDropzone.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           byoInput.click();
         }
       });
-      dropzone.addEventListener("dragover", (e) => {
+      byoDropzone.addEventListener("dragover", (e) => {
         e.preventDefault();
-        dropzone.dataset.dragover = "true";
+        byoDropzone.dataset.dragover = "true";
       });
-      dropzone.addEventListener("dragleave", () => {
-        delete dropzone.dataset.dragover;
+      byoDropzone.addEventListener("dragleave", () => {
+        delete byoDropzone.dataset.dragover;
       });
-      dropzone.addEventListener("drop", (e) => {
+      byoDropzone.addEventListener("drop", (e) => {
         e.preventDefault();
-        delete dropzone.dataset.dragover;
+        delete byoDropzone.dataset.dragover;
         const file = e.dataTransfer?.files?.[0];
         if (file) handleByoFile(file);
       });
@@ -2159,6 +3158,7 @@
         byoTitle.textContent = "Drop narration MP3 or WAV here";
         byoSub.textContent = "Aligned automatically to your beat sheet";
         byoClear.hidden = true;
+        syncByoState();
       });
 
       // BGM picker
@@ -2227,7 +3227,6 @@
         return Object.keys(map).length > 0 ? map : null;
       }
 
-      // Live preset summary listeners
       for (const node of document.querySelectorAll('input[name="mode"], input[name="quality"], #encoder-select')) {
         node.addEventListener("change", updatePresetSummary);
       }
@@ -2236,170 +3235,28 @@
         updateElevenLabsEstimate();
       });
 
-      // SSE job submission & progress UI
-      function closeStream() {
-        if (state.eventSource) {
-          state.eventSource.close();
-          state.eventSource = null;
-        }
-      }
-
-      function applyProgressEvent(evt) {
-        const stageLabel = evt.chapter_id ? `${evt.stage} · ${evt.chapter_id}` : (evt.stage || "working");
-        progStage.textContent = stageLabel;
-        progMessage.textContent = evt.message || "";
-        progMessage.dataset.tone = evt.status === "error" ? "error" : (evt.status === "done" ? "done" : "");
-        progressBar.dataset.status = evt.status || "running";
-
-        if (evt.total > 0) {
-          progressBar.max = evt.total;
-          progressBar.value = Math.min(evt.current, evt.total);
-          progCount.textContent = `${evt.current} / ${evt.total}`;
-        } else if (evt.status === "done") {
-          progressBar.max = 100;
-          progressBar.value = 100;
-          progCount.textContent = "Complete";
-        } else {
-          progressBar.removeAttribute("value");
-          progCount.textContent = "—";
-        }
-
-        progTime.textContent = `Elapsed ${formatDuration(evt.elapsed_s)} · ETA ${formatDuration(evt.eta_s)}`;
-
-        if (evt.status === "running" || evt.status === "queued") {
-          setTopbarState("running", "Rendering");
-          cancelBtn.hidden = false;
-          renderBtn.disabled = true;
-        } else if (evt.status === "done") {
-          setTopbarState("done", "Complete");
-          cancelBtn.hidden = true;
-          renderBtn.disabled = false;
-          openFolderBtn.hidden = false;
-          state.lastOutputPath = evt.output_path || null;
-          if (state.activeJobId) {
-            monitorEmpty.hidden = true;
-            previewVideo.hidden = false;
-            previewVideo.src = `/api/jobs/${encodeURIComponent(state.activeJobId)}/video`;
-            previewVideo.load();
-          }
-          closeStream();
-        } else if (evt.status === "cancelled") {
-          setTopbarState("idle", "Cancelled");
-          cancelBtn.hidden = true;
-          renderBtn.disabled = false;
-          progressBar.max = 100;
-          progressBar.value = 0;
-          closeStream();
-        } else if (evt.status === "error") {
-          setTopbarState("error", "Failed");
-          cancelBtn.hidden = true;
-          renderBtn.disabled = false;
-          closeStream();
-        }
-      }
-
-      el("render-form").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        closeStream();
-
-        const source = el("source-uri").value.trim();
-        if (!source) {
-          el("source-uri").focus();
-          return;
-        }
-
-        const scriptMode = document.querySelector('input[name="script_mode"]:checked')?.value;
-        if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
-          progStage.textContent = "Script required";
-          progMessage.dataset.tone = "error";
-          progMessage.textContent = scriptMode === "prompt"
-            ? "Paste and validate your beats.json in the Recap Prompt box before rendering."
-            : "Upload a beats.json file before rendering.";
-          return;
-        }
-        const range = getSelectedChapterRange();
-        const payload = {
-          source,
-          source_id: el("source-type").value || null,
-          output: el("output-path").value.trim() || null,
-          mode: document.querySelector('input[name="mode"]:checked')?.value || "recap",
-          fast: document.querySelector('input[name="quality"]:checked')?.value === "fast",
-          encoder: el("encoder-select").value || "auto",
-          captions: el("opt-captions").checked,
-          karaoke: el("opt-karaoke").checked,
-          resume: el("opt-resume").checked,
-          tts_provider: el("tts-provider").value || "edge",
-          tts_voice: el("tts-voice").value || null,
-          tts_model: el("tts-provider").value === "elevenlabs" ? el("tts-model").value : null,
-          chapter_start: range.chapter_start,
-          chapter_end: range.chapter_end,
-          script_path: (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null,
-          audio_path: state.uploadedAudioPath,
-          bgm_path: state.uploadedBgmPath,
-          pronunciations: collectPronunciations(),
-        };
-
-        renderBtn.disabled = true;
-        cancelBtn.hidden = false;
-        openFolderBtn.hidden = true;
-        state.lastOutputPath = null;
-        progStage.textContent = "Queued";
-        progCount.textContent = "—";
-        progMessage.dataset.tone = "";
-        progMessage.textContent = "Starting render job…";
-        progressBar.removeAttribute("value");
-        setTopbarState("running", "Starting");
-
-        try {
-          const res = await fetch("/api/render", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || `Failed to start render (${res.status})`);
-          state.activeJobId = data.job_id;
-          const es = new EventSource(`/api/jobs/${encodeURIComponent(data.job_id)}/events`);
-          state.eventSource = es;
-          es.onmessage = (msg) => {
-            try {
-              applyProgressEvent(JSON.parse(msg.data));
-            } catch {
-              // Ignore malformed heartbeat
-            }
-          };
-          es.onerror = () => {
-            if (state.eventSource === es && !renderBtn.disabled) {
-              closeStream();
-            }
-          };
-        } catch (err) {
-          renderBtn.disabled = false;
-          cancelBtn.hidden = true;
-          setTopbarState("error", "Error");
-          progStage.textContent = "Error";
-          progMessage.dataset.tone = "error";
-          progMessage.textContent = err.message || "Could not start render.";
-          progressBar.max = 100;
-          progressBar.value = 0;
-        }
+      el("clear-composer-btn").addEventListener("click", () => {
+        clearChapterComposer({ focusSource: true });
       });
 
-      cancelBtn.addEventListener("click", async () => {
-        if (!state.activeJobId) return;
-        cancelBtn.disabled = true;
-        try {
-          await fetch(`/api/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: "POST" });
-          progMessage.textContent = "Cancelling render…";
-        } finally {
-          cancelBtn.disabled = false;
-        }
-      });
+      // Preview loader
+      function loadPreviewForJob(job) {
+        if (!job || !job.job_id) return;
+        state.previewJobId = job.job_id;
+        state.previewOutputPath = job.output_path || null;
+        monitorFrame.dataset.hasVideo = "true";
+        monitorEmpty.hidden = true;
+        previewVideo.hidden = false;
+        previewVideo.src = `/api/jobs/${encodeURIComponent(job.job_id)}/video`;
+        previewVideo.load();
+        monitorTitle.textContent = job.label || "Preview monitor";
+        openPreviewFolderBtn.hidden = false;
+      }
 
-      openFolderBtn.addEventListener("click", async () => {
-        const body = state.activeJobId
-          ? { job_id: state.activeJobId }
-          : (state.lastOutputPath ? { path: state.lastOutputPath } : null);
+      openPreviewFolderBtn.addEventListener("click", async () => {
+        const body = state.previewJobId
+          ? { job_id: state.previewJobId }
+          : (state.previewOutputPath ? { path: state.previewOutputPath } : null);
         if (!body) return;
         try {
           const res = await fetch("/api/open-folder", {
@@ -2412,17 +3269,481 @@
             throw new Error(err.detail || "Could not open folder.");
           }
         } catch (err) {
-          progMessage.dataset.tone = "error";
-          progMessage.textContent = err.message;
+          showToast(err.message, "error");
+        }
+      });
+
+      // SSE + Queue synchronization
+      function closeStream() {
+        if (state.eventSource) {
+          state.eventSource.close();
+          state.eventSource = null;
+        }
+        state.subscribedJobId = null;
+      }
+
+      function applyActiveProgress(evt, jobLabel = "") {
+        const baseStage = evt.chapter_id ? `${evt.stage} · ${evt.chapter_id}` : (evt.stage || "working");
+        progStage.textContent = jobLabel ? `${jobLabel} — ${baseStage}` : baseStage;
+        progMessage.textContent = evt.message || "";
+        progMessage.dataset.tone = evt.status === "error" ? "error" : (evt.status === "done" ? "done" : "");
+        progressBar.dataset.status = evt.status || "running";
+
+        if (evt.total > 0) {
+          progressBar.max = evt.total;
+          progressBar.value = Math.min(evt.current, evt.total);
+          progCount.textContent = `${evt.current} / ${evt.total}`;
+        } else if (evt.status === "done") {
+          progressBar.max = 100;
+          progressBar.value = 100;
+          progCount.textContent = "Complete";
+        } else if (evt.status === "cancelled" || evt.status === "idle") {
+          progressBar.max = 100;
+          progressBar.value = 0;
+          progCount.textContent = "—";
+        } else {
+          progressBar.removeAttribute("value");
+          progCount.textContent = "—";
+        }
+        progTime.textContent = `Elapsed ${formatDuration(evt.elapsed_s)} · ETA ${formatDuration(evt.eta_s)}`;
+        cancelBtn.hidden = !(evt.status === "running" || evt.status === "queued");
+      }
+
+      function statusBadgeInfo(job) {
+        if (job.status === "running") return { text: "Rendering", tone: "accent" };
+        if (job.status === "queued") return { text: `Queued${job.queue_position ? ` #${job.queue_position}` : ""}`, tone: "" };
+        if (job.status === "done") return { text: "Done", tone: "ok" };
+        if (job.status === "error") return { text: "Failed", tone: "error" };
+        if (job.status === "cancelled") return { text: "Cancelled", tone: "warn" };
+        return { text: job.status || "Idle", tone: "" };
+      }
+
+      function renderQueueUI() {
+        const jobs = state.jobs;
+        const runningJob = jobs.find((j) => j.status === "running" && !j.done) || null;
+        const queuedJobs = jobs.filter((j) => j.status === "queued" && !j.done);
+        const finishedJobs = jobs.filter((j) => j.done);
+
+        state.activeJobId = runningJob ? runningJob.job_id : (queuedJobs[0]?.job_id || null);
+
+        // Topbar & queue summary
+        if (runningJob) {
+          setTopbarState("running", queuedJobs.length > 0 ? `Rendering · ${queuedJobs.length} queued` : "Rendering");
+          queueSummary.textContent = queuedJobs.length > 0 ? `1 active · ${queuedJobs.length} queued` : "1 active";
+        } else if (queuedJobs.length > 0) {
+          setTopbarState("running", `${queuedJobs.length} queued`);
+          queueSummary.textContent = `${queuedJobs.length} queued`;
+        } else if (finishedJobs.some((j) => j.status === "error") && !finishedJobs.some((j) => j.status === "done")) {
+          setTopbarState("error", "Failed");
+          queueSummary.textContent = `${finishedJobs.length} finished`;
+        } else if (finishedJobs.some((j) => j.status === "done")) {
+          setTopbarState("done", "Complete");
+          queueSummary.textContent = `${finishedJobs.length} finished`;
+        } else {
+          setTopbarState("idle", "Ready");
+          queueSummary.textContent = "Idle";
+        }
+
+        clearFinishedBtn.hidden = finishedJobs.length === 0;
+
+        // Active progress box summary
+        if (runningJob) {
+          applyActiveProgress(runningJob, runningJob.label);
+        } else if (queuedJobs.length > 0) {
+          applyActiveProgress(queuedJobs[0], queuedJobs[0].label);
+        } else if (finishedJobs.length > 0) {
+          const latest = finishedJobs[finishedJobs.length - 1];
+          applyActiveProgress(latest, latest.label);
+        } else {
+          progStage.textContent = "Idle";
+          progCount.textContent = "—";
+          progMessage.dataset.tone = "";
+          progMessage.textContent = "Add a chapter or bulk-queue multiple chapters to begin.";
+          progTime.textContent = "Elapsed 0:00 · ETA —";
+          progressBar.dataset.status = "idle";
+          progressBar.max = 100;
+          progressBar.value = 0;
+          cancelBtn.hidden = true;
+        }
+
+        // Queue list rows
+        queueList.innerHTML = "";
+        if (jobs.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "queue-empty";
+          empty.textContent = "No jobs queued yet. Chapters render one at a time in order.";
+          queueList.appendChild(empty);
+          return;
+        }
+
+        for (const job of jobs) {
+          const card = document.createElement("div");
+          card.className = "queue-item";
+          card.dataset.status = job.status;
+
+          const top = document.createElement("div");
+          top.className = "queue-item-top";
+
+          const title = document.createElement("span");
+          title.className = "queue-item-title";
+          title.textContent = job.label || job.job_id;
+          title.title = job.source || job.label;
+
+          const badgeMeta = statusBadgeInfo(job);
+          const badge = document.createElement("span");
+          badge.className = "status-pill";
+          if (badgeMeta.tone) badge.dataset.tone = badgeMeta.tone;
+          badge.textContent = badgeMeta.text;
+
+          top.append(title, badge);
+
+          const sub = document.createElement("div");
+          sub.className = "queue-item-sub";
+          const presetTag = `${job.mode === "cinematic" ? "2.5D" : "Recap"} · ${job.fast ? "720p" : "1080p"}`;
+          if (job.status === "running") {
+            sub.textContent = `${presetTag} · ${job.stage || "running"}${job.total > 0 ? ` (${job.current}/${job.total})` : ""}`;
+          } else if (job.status === "error" && job.error) {
+            sub.textContent = job.error;
+          } else if (job.output_path) {
+            sub.textContent = `${presetTag} · ${shortName(job.output_path)}`;
+          } else {
+            sub.textContent = `${presetTag} · ${job.message || job.status}`;
+          }
+
+          const actions = document.createElement("div");
+          actions.className = "queue-item-actions";
+
+          if (job.status === "running" && !job.done) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "compact danger";
+            btn.textContent = "Cancel";
+            btn.addEventListener("click", () => cancelJob(job.job_id));
+            actions.appendChild(btn);
+          } else if (job.status === "queued" && !job.done) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "compact ghost";
+            btn.textContent = "Remove";
+            btn.addEventListener("click", () => removeJob(job.job_id));
+            actions.appendChild(btn);
+          } else if (job.done) {
+            if (job.status === "done") {
+              const prevBtn = document.createElement("button");
+              prevBtn.type = "button";
+              prevBtn.className = "compact";
+              prevBtn.textContent = state.previewJobId === job.job_id ? "Playing" : "Preview";
+              prevBtn.addEventListener("click", () => {
+                loadPreviewForJob(job);
+                renderQueueUI();
+              });
+              const openBtn = document.createElement("button");
+              openBtn.type = "button";
+              openBtn.className = "compact ghost";
+              openBtn.textContent = "Open Folder";
+              openBtn.addEventListener("click", () => openFolderForJob(job.job_id));
+              actions.append(prevBtn, openBtn);
+            }
+            const dismissBtn = document.createElement("button");
+            dismissBtn.type = "button";
+            dismissBtn.className = "compact ghost";
+            dismissBtn.textContent = "Dismiss";
+            dismissBtn.addEventListener("click", () => removeJob(job.job_id));
+            actions.appendChild(dismissBtn);
+          }
+
+          card.append(top, sub, actions);
+          queueList.appendChild(card);
+        }
+      }
+
+      async function openFolderForJob(jobId) {
+        try {
+          const res = await fetch("/api/open-folder", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ job_id: jobId }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || "Could not open folder.");
+          }
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      }
+
+      async function cancelJob(jobId) {
+        try {
+          await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+          await refreshQueue();
+        } catch (err) {
+          showToast(err.message || "Could not cancel job.", "error");
+        }
+      }
+
+      async function removeJob(jobId) {
+        try {
+          const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || "Could not remove job.");
+          }
+          if (state.subscribedJobId === jobId) closeStream();
+          await refreshQueue();
+        } catch (err) {
+          showToast(err.message || "Could not remove job.", "error");
+        }
+      }
+
+      function ensureStreamAttached() {
+        const targetJob =
+          state.jobs.find((j) => j.status === "running" && !j.done) ||
+          state.jobs.find((j) => j.status === "queued" && !j.done) ||
+          null;
+        if (!targetJob) {
+          closeStream();
+          return;
+        }
+        if (state.subscribedJobId === targetJob.job_id && state.eventSource) {
+          return;
+        }
+        closeStream();
+        state.subscribedJobId = targetJob.job_id;
+        const es = new EventSource(`/api/jobs/${encodeURIComponent(targetJob.job_id)}/events`);
+        state.eventSource = es;
+
+        es.onmessage = (msg) => {
+          try {
+            const evt = JSON.parse(msg.data);
+            const idx = state.jobs.findIndex((j) => j.job_id === targetJob.job_id);
+            if (idx >= 0) {
+              Object.assign(state.jobs[idx], {
+                stage: evt.stage,
+                message: evt.message,
+                current: evt.current,
+                total: evt.total,
+                chapter_id: evt.chapter_id,
+                elapsed_s: evt.elapsed_s,
+                eta_s: evt.eta_s,
+                status: evt.status,
+                output_path: evt.output_path || state.jobs[idx].output_path,
+                error: evt.error,
+                done: evt.status === "done" || evt.status === "error" || evt.status === "cancelled",
+              });
+            }
+            renderQueueUI();
+
+            if (evt.status === "done") {
+              const doneJob = state.jobs.find((j) => j.job_id === targetJob.job_id);
+              if (doneJob) {
+                if (!state.previewJobId) {
+                  loadPreviewForJob(doneJob);
+                }
+                showToast(`Finished: ${doneJob.label}`, "ok");
+              }
+              closeStream();
+              refreshQueue();
+            } else if (evt.status === "error") {
+              const errJob = state.jobs.find((j) => j.job_id === targetJob.job_id);
+              showToast(`Failed: ${errJob?.label || targetJob.job_id} — ${evt.message || "Error"}`, "error");
+              closeStream();
+              refreshQueue();
+            } else if (evt.status === "cancelled") {
+              closeStream();
+              refreshQueue();
+            }
+          } catch {
+            // Ignore heartbeat
+          }
+        };
+
+        es.onerror = () => {
+          if (state.eventSource === es) {
+            closeStream();
+            setTimeout(refreshQueue, 1200);
+          }
+        };
+      }
+
+      async function refreshQueue() {
+        try {
+          const res = await fetch("/api/jobs");
+          if (!res.ok) return;
+          const data = await res.json();
+          state.jobs = Array.isArray(data.jobs) ? data.jobs : [];
+          renderQueueUI();
+          ensureStreamAttached();
+        } catch {
+          // Ignore transient poll error
+        }
+      }
+
+      cancelBtn.addEventListener("click", () => {
+        if (!state.activeJobId) return;
+        cancelJob(state.activeJobId);
+      });
+
+      clearFinishedBtn.addEventListener("click", async () => {
+        try {
+          await fetch("/api/jobs/clear-finished", { method: "POST" });
+          await refreshQueue();
+        } catch (err) {
+          showToast(err.message || "Could not clear finished jobs.", "error");
+        }
+      });
+
+      function buildSharedOptions() {
+        return {
+          mode: document.querySelector('input[name="mode"]:checked')?.value || "recap",
+          fast: document.querySelector('input[name="quality"]:checked')?.value === "fast",
+          encoder: el("encoder-select").value || "auto",
+          captions: el("opt-captions").checked,
+          karaoke: el("opt-karaoke").checked,
+          resume: el("opt-resume").checked,
+          tts_provider: el("tts-provider").value || "edge",
+          tts_voice: el("tts-voice").value || null,
+          tts_model: el("tts-provider").value === "elevenlabs" ? el("tts-model").value : null,
+          bgm_path: state.uploadedBgmPath,
+          pronunciations: collectPronunciations(),
+        };
+      }
+
+      el("render-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (state.isSubmitting) return;
+
+        const scriptMode = document.querySelector('input[name="script_mode"]:checked')?.value;
+        const shared = buildSharedOptions();
+        const outVal = el("output-path").value.trim() || null;
+
+        // Case 1: Multiple uploaded archives staged for bulk queuing
+        if (state.bulkArchives.length >= 2) {
+          if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
+            showToast(
+              scriptMode === "prompt"
+                ? "Paste and validate your beats.json before queuing."
+                : "Upload a beats.json file before queuing.",
+              "error"
+            );
+            return;
+          }
+          const scriptPath = (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null;
+          const items = state.bulkArchives.map((arch) => ({
+            ...shared,
+            source: arch.path,
+            source_id: "archive",
+            label: arch.filename.replace(/\.(cbz|zip)$/i, ""),
+            script_path: scriptPath,
+          }));
+          state.isSubmitting = true;
+          renderBtn.disabled = true;
+          try {
+            const res = await fetch("/api/render/bulk", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ items, output_dir: outVal }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `Failed to bulk queue (${res.status})`);
+            const count = (data.jobs || []).length;
+            clearChapterComposer({ focusSource: false });
+            showToast(`Queued ${count} chapters — ready for more.`, "ok");
+            await refreshQueue();
+          } catch (err) {
+            showToast(err.message || "Could not queue chapters.", "error");
+          } finally {
+            state.isSubmitting = false;
+            renderBtn.disabled = false;
+            updatePresetSummary();
+          }
+          return;
+        }
+
+        // Single source path validation
+        const source = el("source-uri").value.trim();
+        if (!source) {
+          el("source-uri").focus();
+          setSourceFeedback("Enter a source path or upload .cbz/.zip archive(s) first.", "error");
+          return;
+        }
+
+        if ((scriptMode === "upload" || scriptMode === "prompt") && !state.uploadedScriptPath) {
+          showToast(
+            scriptMode === "prompt"
+              ? "Paste and validate your beats.json before queuing."
+              : "Upload a beats.json file before queuing.",
+            "error"
+          );
+          return;
+        }
+
+        const range = getSelectedChapterRange();
+        const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
+        const isBulkRange = !el("chapter-range-wrap").hidden && qMode === "bulk" && range.count > 1;
+        const basePayload = {
+          ...shared,
+          source,
+          source_id: el("source-type").value || null,
+          output: outVal,
+          chapter_start: range.chapter_start,
+          chapter_end: range.chapter_end,
+          script_path: (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null,
+          audio_path: state.uploadedAudioPath,
+        };
+
+        state.isSubmitting = true;
+        renderBtn.disabled = true;
+        try {
+          let toastMsg = "";
+          if (isBulkRange) {
+            const perJob = Math.max(1, parseInt(el("chapters-per-job").value, 10) || 1);
+            const res = await fetch("/api/render/bulk", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                base: basePayload,
+                chapters_per_job: perJob,
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `Failed to bulk queue (${res.status})`);
+            const count = (data.jobs || []).length;
+            toastMsg = `Queued ${count} ${count === 1 ? "job" : "jobs"} — composer cleared for next chapter.`;
+          } else {
+            const res = await fetch("/api/render", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(basePayload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || `Failed to queue (${res.status})`);
+            toastMsg = `Queued "${data.label || shortName(source)}" — ready for another chapter.`;
+          }
+
+          state.lastSource = source;
+          state.lastSourceId = el("source-type").value || "";
+          clearChapterComposer({ focusSource: false });
+          showToast(toastMsg, "ok");
+          await refreshQueue();
+        } catch (err) {
+          showToast(err.message || "Could not start render.", "error");
+        } finally {
+          state.isSubmitting = false;
+          renderBtn.disabled = false;
+          updatePresetSummary();
         }
       });
 
       // Boot
       updatePresetSummary();
       syncScriptModePanels();
-      updateElevenLabsEstimate();
+      syncQueueModeUI();
+      syncByoState();
+      syncRecentSourceChip();
       loadSources();
       loadVoices(el("tts-provider").value);
+      refreshQueue();
     })();
   </script>
 </body>

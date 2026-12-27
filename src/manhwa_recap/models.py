@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Mood = Literal["tense", "action", "somber", "calm", "reveal", "vow", "title"]
 CameraMove = Literal[
@@ -29,8 +29,18 @@ VfxName = Literal[
     "action_flash",
     "ink",
 ]
-SfxCue = Literal["impact", "whoosh", "slash", "riser"]
+SfxCue = Literal["impact", "whoosh", "slash"]
 RenderMode = Literal["recap", "cinematic"]
+
+
+def _drop_removed_sfx(value: Any) -> Any:
+    if isinstance(value, list):
+        return [
+            item
+            for item in value
+            if not (isinstance(item, str) and item.strip().lower() == "riser")
+        ]
+    return value
 
 
 class ChapterRef(BaseModel):
@@ -71,6 +81,11 @@ class PanelOverride(BaseModel):
     vfx: VfxName | None = None
     sfx: list[SfxCue] | None = None
 
+    @field_validator("sfx", mode="before")
+    @classmethod
+    def _strip_removed_sfx(cls, value: Any) -> Any:
+        return _drop_removed_sfx(value)
+
 
 class Beat(BaseModel):
     """Single narrated story beat mapping one or more panels to cues."""
@@ -84,6 +99,11 @@ class Beat(BaseModel):
     sfx: list[SfxCue] = Field(default_factory=list)
     panel_overrides: dict[str, PanelOverride] = Field(default_factory=dict)
     clip_override: str | None = None
+
+    @field_validator("sfx", mode="before")
+    @classmethod
+    def _strip_removed_sfx(cls, value: Any) -> Any:
+        return _drop_removed_sfx(value)
 
 
 class BeatSheet(BaseModel):
@@ -129,6 +149,11 @@ class TimelineSegment(BaseModel):
     panel_path: str = ""
     width: int = 0
     height: int = 0
+
+    @field_validator("sfx", mode="before")
+    @classmethod
+    def _strip_removed_sfx(cls, value: Any) -> Any:
+        return _drop_removed_sfx(value)
 
 
 class RenderConfig(BaseModel):

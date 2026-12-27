@@ -349,3 +349,86 @@ def test_short_wide_drift_keeps_hairline_border_visible():
                 right_half = np.all(row[-40:, :] == np.array(HAIRLINE_RGB, dtype=np.uint8), axis=1)
                 assert np.any(left_half), f"Missing left hairline for {cam} u={u}"
                 assert np.any(right_half), f"Missing right hairline for {cam} u={u}"
+
+
+def test_gl_renderer_caches_textures_across_same_panel_and_clears():
+    ctx = _try_init_moderngl(180, 320)
+    if ctx is None:
+        pytest.skip("No headless OpenGL context available in this environment")
+    ctx.release()
+
+    panel1 = np.full((320, 180, 3), (40, 120, 210), dtype=np.uint8)
+    panel2 = np.full((320, 180, 3), (210, 80, 40), dtype=np.uint8)
+
+    with create_renderer(180, 320, mode="recap", backend="gl") as r_gl, create_renderer(
+        180, 320, mode="recap", backend="cpu"
+    ) as r_cpu:
+        orig_make = r_gl._make_texture
+        uploads = {"count": 0}
+
+        def counting_make(arr, components):
+            uploads["count"] += 1
+            return orig_make(arr, components)
+
+        r_gl._make_texture = counting_make
+
+        for i in range(5):
+            out_gl = r_gl.render_panel_frame(panel1, framing="tall_pan", u=i / 4.0)
+        assert uploads["count"] == 1
+
+        out_cpu = r_cpu.render_panel_frame(panel1, framing="tall_pan", u=1.0)
+        assert float(np.abs(out_gl.astype(np.int16) - out_cpu.astype(np.int16)).mean()) < 4.0
+
+        # Switching panel triggers a single new upload and releases the old texture
+        r_gl.render_panel_frame(panel2, framing="tall_pan", u=0.0)
+        assert uploads["count"] == 2
+        r_gl.clear_cache()
+        assert r_gl._tex_cache == {}
+
+
+def test_estimate_subject_focus_saliency_and_fg_mask():
+    from manhwa_recap.framing import estimate_subject_focus
+
+    # Dark canvas with a detailed bright subject positioned clearly on the right half
+    panel = np.full((400, 400, 3), 18, dtype=np.uint8)
+    panel[100:260, 270:360] = (230, 210, 90)
+    panel[130:220, 290:340] = (30, 40, 240)
+    sx, sy = estimate_subject_focus(panel)
+    assert sx > 0.56
+    assert 0.18 <= sy <= 0.75
+
+    # Foreground mask biases vertically toward upper half (face region)
+    fg_mask = np.zeros((400, 400), dtype=np.uint8)
+    fg_mask[40:320, 80:160] = 255
+    mx, my = estimate_subject_focus(panel, fg_mask=fg_mask)
+    assert mx < 0.40
+    assert my < 0.42
+
+    # Flat/blank panel falls back cleanly to neutral center
+    assert estimate_subject_focus(np.full((200, 200, 3), 50, dtype=np.uint8)) == (0.5, 0.45)
+
+
+def test_gl_cas_sharpening_enhances_edge_without_flat_hallucination():
+    ctx = _try_init_moderngl(360, 640)
+    if ctx is None:
+        pytest.skip("No headless OpenGL context available in this environment")
+    ctx.release()
+
+    # Soft mid-contrast edge panel upscaled onto 360x640
+    panel = np.full((200, 120, 3), 110, dtype=np.uint8)
+    panel[:, 58:62] = 145
+    panel[:, 62:] = 175
+
+    with create_renderer(360, 640, mode="recap", backend="gl") as r_on, create_renderer(
+        360, 640, mode="recap", backend="gl"
+    ) as r_off:
+        r_off.sharpen = False
+        out_on = r_on.render_panel_frame(panel, framing="tall_pan", u=0.5)
+        out_off = r_off.render_panel_frame(panel, framing="tall_pan", u=0.5)
+
+    # Flat interior far from edge remains unchanged (no ringing/halos or noise gain)
+    assert float(np.abs(out_on[320, 20].astype(np.int16) - out_off[320, 20].astype(np.int16)).max()) <= 1
+    # Horizontal gradient energy near the edge is equal or sharper with CAS enabled
+    grad_on = float(np.abs(np.diff(out_on[320, 150:210, 0].astype(np.float32))).max())
+    grad_off = float(np.abs(np.diff(out_off[320, 150:210, 0].astype(np.float32))).max())
+    assert grad_on >= grad_off

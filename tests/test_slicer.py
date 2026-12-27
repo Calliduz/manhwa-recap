@@ -175,3 +175,65 @@ def test_flat_non_blank_panel_filtered_by_canny_edge_density(tmp_path: Path):
 
     manifest = slice_chapter(in_dir, tmp_path / "out_flat", chapter_id="ch_flat")
     assert manifest.panels == []
+
+
+def test_adaptive_contact_sheets_keep_tall_and_ultratall_panels_readable(tmp_path: Path):
+    # 4 tall panels (800x1500) should paginate into 2 readable sheets (2 panels per sheet)
+    tall_dir = tmp_path / "ch_tall"
+    tall_dir.mkdir()
+    for idx in range(1, 5):
+        img = np.full((1500, 800, 3), 255, dtype=np.uint8)
+        _draw_textured_block(img, 0, 1500, (35 + idx * 18, 55, 75))
+        cv2.imwrite(str(tall_dir / f"{idx:02d}.png"), img)
+        cv2.imwrite(str(tall_dir / f"{idx:02d}b.png"), np.full((30, 800, 3), 255, dtype=np.uint8))
+
+    out_tall = tmp_path / "out_tall"
+    m_tall = slice_chapter(tall_dir, out_tall, chapter_id="ch_tall")
+    assert len(m_tall.panels) == 4
+    assert len(m_tall.sheets) == 2
+    s1 = cv2.imread(m_tall.sheets[0])
+    assert s1 is not None and s1.shape[1] >= 1600
+
+    # 1 ultra-tall continuous panel (800x3400 without any flat divider) splits into wide tiles
+    ut_dir = tmp_path / "ch_ut"
+    ut_dir.mkdir()
+    ut = np.full((3400, 800, 3), 42, dtype=np.uint8)
+    rng = np.random.default_rng(77)
+    for y in range(0, 3400, 60):
+        col = (int(rng.integers(60, 220)), int(rng.integers(40, 200)), int(rng.integers(50, 230)))
+        cv2.rectangle(ut, (20, y), (780, min(3399, y + 60)), col, 4)
+    # Draw diagonal lines across full height so no horizontal row is uniform/flat
+    for x in range(-3400, 800, 90):
+        cv2.line(ut, (x, 0), (x + 3400, 3400), (180, 140, 210), 6)
+    cv2.imwrite(str(ut_dir / "001.png"), ut)
+
+    out_ut = tmp_path / "out_ut"
+    m_ut = slice_chapter(ut_dir, out_ut, chapter_id="ch_ut")
+    assert len(m_ut.panels) == 1
+    assert len(m_ut.sheets) == 2
+    s_ut = cv2.imread(m_ut.sheets[0])
+    assert s_ut is not None and s_ut.shape[1] >= 1600
+
+
+def test_slice_chapter_skip_director_assets_keeps_identical_panels(tmp_path: Path):
+    in_dir = tmp_path / "ch_fast"
+    in_dir.mkdir()
+    img = np.full((600, 400, 3), 255, dtype=np.uint8)
+    _draw_textured_block(img, 0, 600, (50, 90, 130))
+    cv2.imwrite(str(in_dir / "001.png"), img)
+
+    full_out = tmp_path / "out_full"
+    fast_out = tmp_path / "out_fast"
+    m_full = slice_chapter(in_dir, full_out, chapter_id="ch_fast", build_director_assets=True)
+    m_fast = slice_chapter(in_dir, fast_out, chapter_id="ch_fast", build_director_assets=False)
+
+    assert len(m_fast.panels) == len(m_full.panels) == 1
+    assert m_fast.panels[0].id == m_full.panels[0].id
+    assert m_fast.panels[0].width == m_full.panels[0].width
+    assert m_fast.panels[0].height == m_full.panels[0].height
+    assert m_fast.panels[0].content_hash == m_full.panels[0].content_hash
+    assert m_fast.panels[0].director_path == ""
+    assert m_fast.sheets == []
+    assert not (fast_out / "director_panels").exists()
+    assert not (fast_out / "sheets").exists()
+

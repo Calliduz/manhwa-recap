@@ -288,11 +288,13 @@ def _find_cached_audio(cache_dir: Path, digest: str) -> Path | None:
     return None
 
 
-def _synthesize_edge(tts_text: str, voice: str) -> tuple[bytes, str, list[WordTiming]]:
-    import edge_tts
-
-    async def _run() -> tuple[bytes, list[WordTiming]]:
-        comm = edge_tts.Communicate(text=tts_text, voice=voice, boundary="WordBoundary")
+def _synthesize_edge_async_single(
+    edge_tts_mod: Any,
+    tts_text: str,
+    voice: str,
+) -> Any:
+    async def _run() -> tuple[bytes, str, list[WordTiming]]:
+        comm = edge_tts_mod.Communicate(text=tts_text, voice=voice, boundary="WordBoundary")
         audio_parts: list[bytes] = []
         words: list[WordTiming] = []
         async for chunk in comm.stream():
@@ -307,12 +309,39 @@ def _synthesize_edge(tts_text: str, voice: str) -> tuple[bytes, str, list[WordTi
                     words.append(
                         WordTiming(text=word_txt, start=offset_s, end=offset_s + max(0.0, dur_s))
                     )
-        return b"".join(audio_parts), words
+        audio_bytes = b"".join(audio_parts)
+        if not audio_bytes:
+            raise RuntimeError("Edge TTS returned empty audio stream.")
+        return audio_bytes, _audio_ext(audio_bytes, ".mp3"), words
 
-    audio_bytes, words = _run_coro(_run())
-    if not audio_bytes:
-        raise RuntimeError("Edge TTS returned empty audio stream.")
-    return audio_bytes, _audio_ext(audio_bytes, ".mp3"), words
+    return _run()
+
+
+def _synthesize_edge(tts_text: str, voice: str) -> tuple[bytes, str, list[WordTiming]]:
+    import edge_tts
+
+    return _run_coro(_synthesize_edge_async_single(edge_tts, tts_text, voice))
+
+
+def _synthesize_edge_batch(
+    items: list[tuple[str, str]],
+    voice: str,
+    max_concurrency: int = 4,
+) -> dict[str, tuple[bytes, str, list[WordTiming]]]:
+    import edge_tts
+
+    async def _run_batch() -> dict[str, tuple[bytes, str, list[WordTiming]]]:
+        sem = asyncio.Semaphore(max(1, max_concurrency))
+
+        async def _one(digest: str, text: str) -> tuple[str, tuple[bytes, str, list[WordTiming]]]:
+            async with sem:
+                res = await _synthesize_edge_async_single(edge_tts, text, voice)
+                return digest, res
+
+        pairs = await asyncio.gather(*(_one(d, t) for d, t in items))
+        return dict(pairs)
+
+    return _run_coro(_run_batch())
 
 
 def _synthesize_elevenlabs(
@@ -496,12 +525,113 @@ def synthesize_chapter(
 
     results: list[SynthesizedBeat] = []
     kokoro_instance: Any = None
+    cleaned_model = (model or "").strip()
+
+    # Pass 1: resolve empty beats, disk cache hits, and deduplicated pending syntheses.
+    beat_plan: list[tuple[Any, str, str | None, Path | None, list[WordTiming]]] = []
+    pending_by_digest: dict[str, str] = {}
+    cached_by_digest: dict[str, tuple[Path, list[WordTiming]]] = {}
 
     for beat in beat_sheet.beats:
         display_text = strip_tone_tags(beat.text)
         tts_text = _prepare_tts_text(beat.text, prov, mapping)
 
         if not tts_text:
+            beat_plan.append((beat, display_text, None, None, []))
+            continue
+
+        key_obj: dict[str, Any] = {
+            "provider": prov,
+            "voice": resolved_voice,
+            "text": tts_text,
+        }
+        if prov == "elevenlabs" and cleaned_model and cleaned_model != DEFAULT_ELEVENLABS_MODEL:
+            key_obj["model"] = cleaned_model
+        key_payload = json.dumps(key_obj, sort_keys=True, ensure_ascii=False)
+        digest = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
+        meta_path = target_dir / f"{digest}.json"
+        cached_audio = _find_cached_audio(target_dir, digest)
+
+        if cached_audio is not None and meta_path.exists():
+            if digest not in cached_by_digest:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                raw_words = [WordTiming.model_validate(w) for w in meta.get("words", [])]
+                cached_by_digest[digest] = (cached_audio, raw_words)
+            audio_path, raw_words = cached_by_digest[digest]
+            beat_plan.append((beat, display_text, digest, audio_path, raw_words))
+        else:
+            if digest not in pending_by_digest:
+                pending_by_digest[digest] = tts_text
+            beat_plan.append((beat, display_text, digest, None, []))
+
+    # Pass 2: synthesize unique uncached digests with bounded concurrency for network providers.
+    if pending_by_digest:
+        pending_items = list(pending_by_digest.items())
+        fetched: dict[str, tuple[bytes, str, list[WordTiming]]] = {}
+
+        if prov == "edge":
+            if len(pending_items) == 1:
+                d0, t0 = pending_items[0]
+                fetched[d0] = _synthesize_edge(t0, resolved_voice)
+            else:
+                fetched = _synthesize_edge_batch(pending_items, resolved_voice, max_concurrency=4)
+        elif prov == "elevenlabs":
+            if len(pending_items) == 1:
+                d0, t0 = pending_items[0]
+                fetched[d0] = _synthesize_elevenlabs(
+                    t0, resolved_voice, api_keys, model=cleaned_model or None
+                )
+            else:
+                with ThreadPoolExecutor(max_workers=min(4, len(pending_items))) as pool:
+                    futures = {
+                        d: pool.submit(
+                            _synthesize_elevenlabs,
+                            t,
+                            resolved_voice,
+                            api_keys,
+                            cleaned_model or None,
+                        )
+                        for d, t in pending_items
+                    }
+                    for d, fut in futures.items():
+                        fetched[d] = fut.result()
+        elif prov == "fish":
+            if len(pending_items) == 1:
+                d0, t0 = pending_items[0]
+                fetched[d0] = _synthesize_fish(t0, resolved_voice, api_keys)
+            else:
+                with ThreadPoolExecutor(max_workers=min(4, len(pending_items))) as pool:
+                    futures = {
+                        d: pool.submit(_synthesize_fish, t, resolved_voice, api_keys)
+                        for d, t in pending_items
+                    }
+                    for d, fut in futures.items():
+                        fetched[d] = fut.result()
+        else:
+            for d, t in pending_items:
+                if kokoro_instance is None:
+                    kokoro_instance = _load_kokoro()
+                fetched[d] = _synthesize_kokoro(t, resolved_voice, kokoro=kokoro_instance)
+
+        for digest, (audio_bytes, ext, raw_words) in fetched.items():
+            audio_path = target_dir / f"{digest}{ext}"
+            meta_path = target_dir / f"{digest}.json"
+            _write_atomic(audio_path, audio_bytes)
+            meta_bytes = json.dumps(
+                {
+                    "provider": prov,
+                    "voice": resolved_voice,
+                    "words": [w.model_dump() for w in raw_words],
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            _write_atomic(meta_path, meta_bytes)
+            cached_by_digest[digest] = (audio_path, raw_words)
+
+    # Pass 3: decode (cached per digest within chapter) and assemble in original beat order.
+    decoded_by_digest: dict[str, tuple[np.ndarray, float, float]] = {}
+    for beat, display_text, digest, audio_path, raw_words in beat_plan:
+        if digest is None:
             empty_path = target_dir / f"{beat.id}_empty.wav"
             results.append(
                 SynthesizedBeat(
@@ -514,53 +644,15 @@ def synthesize_chapter(
             )
             continue
 
-        key_obj: dict[str, Any] = {
-            "provider": prov,
-            "voice": resolved_voice,
-            "text": tts_text,
-        }
-        cleaned_model = (model or "").strip()
-        if prov == "elevenlabs" and cleaned_model and cleaned_model != DEFAULT_ELEVENLABS_MODEL:
-            key_obj["model"] = cleaned_model
-        key_payload = json.dumps(key_obj, sort_keys=True, ensure_ascii=False)
-        digest = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
-        meta_path = target_dir / f"{digest}.json"
-        cached_audio = _find_cached_audio(target_dir, digest)
+        if audio_path is None:
+            audio_path, raw_words = cached_by_digest[digest]
 
-        raw_words: list[WordTiming]
-        if cached_audio is not None and meta_path.exists():
-            audio_path = cached_audio
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            raw_words = [WordTiming.model_validate(w) for w in meta.get("words", [])]
-        else:
-            if prov == "edge":
-                audio_bytes, ext, raw_words = _synthesize_edge(tts_text, resolved_voice)
-            elif prov == "elevenlabs":
-                audio_bytes, ext, raw_words = _synthesize_elevenlabs(
-                    tts_text, resolved_voice, api_keys, model=cleaned_model or None
-                )
-            elif prov == "fish":
-                audio_bytes, ext, raw_words = _synthesize_fish(tts_text, resolved_voice, api_keys)
-            else:
-                if kokoro_instance is None:
-                    kokoro_instance = _load_kokoro()
-                audio_bytes, ext, raw_words = _synthesize_kokoro(
-                    tts_text, resolved_voice, kokoro=kokoro_instance
-                )
+        decoded = decoded_by_digest.get(digest)
+        if decoded is None:
+            decoded = _decode_with_trim_offset(audio_path, trim_silence=True)
+            decoded_by_digest[digest] = decoded
+        pcm, duration_s, trim_lead_s = decoded
 
-            audio_path = target_dir / f"{digest}{ext}"
-            _write_atomic(audio_path, audio_bytes)
-            meta_bytes = json.dumps(
-                {
-                    "provider": prov,
-                    "voice": resolved_voice,
-                    "words": [w.model_dump() for w in raw_words],
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            _write_atomic(meta_path, meta_bytes)
-
-        pcm, duration_s, trim_lead_s = _decode_with_trim_offset(audio_path, trim_silence=True)
         if raw_words:
             words = _shift_word_timings(raw_words, trim_lead_s, duration_s)
         else:

@@ -8,7 +8,7 @@ import wave
 import numpy as np
 import pytest
 
-from manhwa_recap.audio import load_and_loop_bgm, master_audio_mix, synthesize_sfx
+from manhwa_recap.audio import filter_sfx_events, load_and_loop_bgm, master_audio_mix, synthesize_sfx
 from manhwa_recap.captions import (
     CaptionRenderer,
     chunk_captions,
@@ -230,7 +230,7 @@ def test_caption_renderer_lru_cache_is_bounded():
 
 
 def test_synthesize_sfx_cues():
-    for cue in ("impact", "whoosh", "slash", "riser"):
+    for cue in ("impact", "whoosh", "slash"):
         audio = synthesize_sfx(cue, sr=44100)
         assert audio.dtype == np.float32
         assert audio.ndim == 2 and audio.shape[0] == 2 and audio.shape[1] > 4410
@@ -238,7 +238,45 @@ def test_synthesize_sfx_cues():
         assert 0.05 < peak <= 0.90
 
     with pytest.raises(ValueError, match="Unknown SFX cue"):
+        synthesize_sfx("riser")
+    with pytest.raises(ValueError, match="Unknown SFX cue"):
         synthesize_sfx("laser_beam")
+
+
+def test_filter_sfx_events_removes_risers_throttles_impacts_preserves_whoosh():
+    events = [
+        (0.5, "riser"),
+        (1.0, "whoosh"),
+        (2.0, "impact"),
+        (2.5, "whoosh"),
+        (4.0, "impact"),   # within 6s cooldown -> dropped
+        (4.5, "slash"),    # within 6s cooldown & recap -> dropped
+        (8.5, "impact"),   # >= 6s after 2.0 -> kept
+        (15.0, "slash"),   # recap drops slash; cinematic keeps it
+    ]
+    recap = filter_sfx_events(events, mode="recap", important_cooldown_s=6.0)
+    assert recap == [
+        (1.0, "whoosh"),
+        (2.0, "impact"),
+        (2.5, "whoosh"),
+        (8.5, "impact"),
+    ]
+
+    cinematic = filter_sfx_events(events, mode="cinematic", important_cooldown_s=6.0)
+    assert cinematic == [
+        (1.0, "whoosh"),
+        (2.0, "impact"),
+        (2.5, "whoosh"),
+        (8.5, "impact"),
+        (15.0, "slash"),
+    ]
+
+    # Legacy riser passed directly to master_audio_mix is silently ignored
+    sr = 44100
+    voice = np.zeros((2, sr), dtype=np.float32)
+    bgm = np.zeros((2, sr), dtype=np.float32)
+    mixed = master_audio_mix(voice, bgm, sfx_events=[(0.1, "riser")], sr=sr)
+    assert float(np.max(np.abs(mixed))) == 0.0
 
 
 def test_load_and_loop_bgm_procedural_and_file(tmp_path: Path):
@@ -300,3 +338,101 @@ def test_master_audio_ducks_bgm_and_limits_peak():
     hot_mix = master_audio_mix(hot_voice, hot_bgm, sfx_events=[(0.1, "impact"), (0.1, "slash")], sr=sr)
     assert float(np.max(np.abs(hot_mix))) <= 0.89
     assert np.isfinite(hot_mix).all()
+
+
+def test_caption_renderer_in_place_matches_copy():
+    words = [
+        WordTiming(text="Shadow", start=0.0, end=0.5),
+        WordTiming(text="strikes.", start=0.5, end=1.0),
+    ]
+    renderer = CaptionRenderer(chunk_captions(words), width=720, height=1280)
+    base_a = np.full((1280, 720, 3), 28, dtype=np.uint8)
+    base_b = base_a.copy()
+
+    out_copy = renderer.stamp(base_a, 0.25, karaoke=True, in_place=False)
+    out_inplace = renderer.stamp(base_b, 0.25, karaoke=True, in_place=True)
+
+    assert out_copy is not base_a
+    assert int(base_a[1000, 360, 0]) == 28
+    assert out_inplace is base_b
+    assert np.array_equal(out_copy, out_inplace)
+
+
+def test_lufs_measurement_and_voice_mastering():
+    from manhwa_recap.audio import master_voice_track, measure_lufs
+
+    sr = 44100
+    t = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+
+    # 1 kHz full-scale stereo sine is ~0 LUFS under ITU-R BS.1770-4
+    sine_1k = np.sin(2.0 * np.pi * 1000.0 * t).astype(np.float32)
+    stereo_1k = np.stack([sine_1k, sine_1k], axis=0)
+    assert -0.8 <= measure_lufs(stereo_1k, sr=sr) <= 0.8
+
+    # Quiet and hot speech-band signals both normalize close to -14 LUFS
+    speech_sig = (np.sin(2.0 * np.pi * 300.0 * t) + 0.5 * np.sin(2.0 * np.pi * 1200.0 * t)).astype(np.float32)
+    quiet = np.stack([0.04 * speech_sig, 0.04 * speech_sig], axis=0)
+    hot = np.stack([0.90 * speech_sig, 0.90 * speech_sig], axis=0)
+
+    quiet_m = master_voice_track(quiet, sr=sr, target_lufs=-14.0)
+    hot_m = master_voice_track(hot, sr=sr, target_lufs=-14.0)
+    assert -15.0 <= measure_lufs(quiet_m, sr=sr) <= -13.0
+    assert -15.0 <= measure_lufs(hot_m, sr=sr) <= -13.0
+    assert float(np.max(np.abs(quiet_m))) <= 0.84 + 1e-5
+    assert float(np.max(np.abs(hot_m))) <= 0.84 + 1e-5
+
+    # 30 Hz rumble is attenuated significantly relative to 440 Hz tone
+    rumble = np.stack([0.3 * np.sin(2.0 * np.pi * 30.0 * t)] * 2, axis=0).astype(np.float32)
+    rumble_out = master_voice_track(rumble, sr=sr, target_lufs=-14.0)
+    assert np.isfinite(rumble_out).all()
+
+    # Silence stays silent
+    silence = np.zeros((2, sr), dtype=np.float32)
+    assert float(np.max(np.abs(master_voice_track(silence, sr=sr)))) == 0.0
+    assert measure_lufs(silence, sr=sr) == float("-inf")
+
+
+def test_load_sfx_variants_round_robin_and_fallback(tmp_path: Path):
+    from manhwa_recap.audio import load_sfx_variants
+
+    sr = 44100
+    t = np.linspace(0.0, 0.15, int(0.15 * sr), endpoint=False, dtype=np.float32)
+
+    def _write_tone_wav(path: Path, freq_hz: float) -> None:
+        pcm = (0.5 * np.sin(2.0 * np.pi * freq_hz * t) * 32767.0).astype(np.int16)
+        stereo = np.column_stack([pcm, pcm]).ravel()
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(stereo.tobytes())
+
+    sfx_dir = tmp_path / "sfx"
+    sfx_dir.mkdir()
+    _write_tone_wav(sfx_dir / "whoosh_1.wav", 400.0)
+    _write_tone_wav(sfx_dir / "whoosh_2.wav", 1200.0)
+
+    variants = load_sfx_variants("whoosh", sr=sr, sfx_dir=sfx_dir)
+    assert len(variants) == 2
+    assert not np.allclose(variants[0], variants[1])
+
+    # Missing cue falls back transparently to procedural synthesis
+    impact_fb = load_sfx_variants("impact", sr=sr, sfx_dir=sfx_dir)
+    assert len(impact_fb) == 1
+    assert impact_fb[0].shape[0] == 2
+
+    # Round-robin mixes distinct whoosh variants into output
+    voice = np.zeros((2, sr * 2), dtype=np.float32)
+    bgm = np.zeros((2, sr * 2), dtype=np.float32)
+    mixed = master_audio_mix(
+        voice,
+        bgm,
+        sfx_events=[(0.1, "whoosh"), (0.9, "whoosh")],
+        sr=sr,
+        sfx_dir=sfx_dir,
+    )
+    seg1 = mixed[:, int(0.1 * sr) : int(0.25 * sr)]
+    seg2 = mixed[:, int(0.9 * sr) : int(1.05 * sr)]
+    assert float(np.max(np.abs(seg1))) > 0.05
+    assert float(np.max(np.abs(seg2))) > 0.05
+    assert not np.allclose(seg1, seg2)

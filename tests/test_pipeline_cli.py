@@ -544,3 +544,29 @@ def test_pipeline_chapter_range_and_multi_chapter_script_array(tmp_path: Path, m
     srt_text = out_mp4.with_suffix(".srt").read_text(encoding="utf-8")
     assert "Narration for ch02." in srt_text
     assert "ch01" not in srt_text and "ch03" not in srt_text
+
+
+def test_mood_matched_transitions_and_blending():
+    from manhwa_recap.models import TimelineSegment
+    from manhwa_recap.pipeline import _blend_transition_frame, _choose_transition_style
+
+    seg_calm = TimelineSegment(beat_id="b1", panel_id="p1", start_frame=0, n_frames=24, mood="calm", camera="gentle_in")
+    seg_action = TimelineSegment(beat_id="b2", panel_id="p2", start_frame=24, n_frames=24, mood="action", camera="punch_in")
+    seg_impact = TimelineSegment(beat_id="b3", panel_id="p3", start_frame=48, n_frames=24, mood="tense", sfx=["impact"])
+    seg_whoosh_h = TimelineSegment(beat_id="b4", panel_id="p4", start_frame=72, n_frames=24, mood="reveal", camera="drift_right", sfx=["whoosh"])
+    seg_whoosh_v = TimelineSegment(beat_id="b5", panel_id="p5", start_frame=96, n_frames=24, mood="reveal", camera="pan_down", sfx=["whoosh"])
+
+    assert _choose_transition_style(seg_calm, seg_calm) == "dissolve"
+    assert _choose_transition_style(seg_calm, seg_action) == "cut"
+    assert _choose_transition_style(seg_calm, seg_impact) == "cut"
+    assert _choose_transition_style(seg_calm, seg_whoosh_h) == "wipe_left"
+    assert _choose_transition_style(seg_calm, seg_whoosh_v) == "wipe_up"
+
+    prev_f = np.full((64, 36, 3), 20, dtype=np.uint8)
+    cur_f = np.full((64, 36, 3), 220, dtype=np.uint8)
+
+    assert np.array_equal(_blend_transition_frame(prev_f, cur_f, 0, 6, "cut"), cur_f)
+    for style in ("dissolve", "wipe_left", "wipe_up"):
+        out = _blend_transition_frame(prev_f, cur_f, 2, 6, style)
+        assert out.shape == cur_f.shape and out.dtype == np.uint8
+        assert 20.0 < float(out.mean()) < 220.0

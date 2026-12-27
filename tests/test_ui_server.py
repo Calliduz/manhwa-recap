@@ -27,6 +27,12 @@ def test_ui_index_and_sources_endpoints():
     assert "prefers-reduced-motion" in r.text
     assert "scale(0.97)" in r.text
     assert "@media (hover: hover) and (pointer: fine)" in r.text
+    # Queue, bulk queuing, and auto-clear UX controls
+    assert "queue-panel" in r.text
+    assert "Bulk queue" in r.text
+    assert "clear-composer-btn" in r.text
+    assert "toast-region" in r.text
+    assert re.search(r'name="script_mode"\s+value="prompt"\s+checked', r.text)
 
     s = client.get("/api/sources")
     assert s.status_code == 200
@@ -382,3 +388,182 @@ def test_launch_app_bat_exists():
     assert bat.is_file()
     content = bat.read_text(encoding="utf-8")
     assert "manhwa-recap ui" in content
+
+
+def test_sequential_fifo_queue_and_job_management(tmp_path, monkeypatch):
+    gate = threading.Event()
+    order: list[str] = []
+    running_count = {"cur": 0, "max": 0}
+    lock = threading.Lock()
+
+    def fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        with lock:
+            running_count["cur"] += 1
+            running_count["max"] = max(running_count["max"], running_count["cur"])
+            order.append(f"start:{cfg.output}")
+        if "job1" in str(cfg.output):
+            gate.wait(timeout=3.0)
+        if cancel_event is not None and cancel_event.is_set():
+            with lock:
+                running_count["cur"] -= 1
+            raise PipelineCancelledError("Cancelled.")
+        out = Path(cfg.output)
+        out.write_bytes(b"mp4")
+        with lock:
+            order.append(f"end:{cfg.output}")
+            running_count["cur"] -= 1
+        return out
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", fake_pipeline)
+    client = TestClient(create_app())
+
+    r1 = client.post("/api/render", json={"source": str(tmp_path), "output": str(tmp_path / "job1.mp4")})
+    r2 = client.post("/api/render", json={"source": str(tmp_path), "output": str(tmp_path / "job2.mp4")})
+    r3 = client.post("/api/render", json={"source": str(tmp_path), "output": str(tmp_path / "job3.mp4")})
+    assert r1.status_code == 202 and r2.status_code == 202 and r3.status_code == 202
+    j1, j2, j3 = r1.json()["job_id"], r2.json()["job_id"], r3.json()["job_id"]
+
+    # Wait briefly until j1 starts running
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        listing = client.get("/api/jobs").json()
+        if listing["running_count"] == 1:
+            break
+        time.sleep(0.02)
+
+    listing = client.get("/api/jobs").json()
+    assert listing["running_count"] == 1
+    assert listing["queued_count"] == 2
+    assert listing["active_job_id"] == j1
+
+    # Cannot delete a running job
+    assert client.delete(f"/api/jobs/{j1}").status_code == 409
+
+    # Cancelling queued job j3 marks it cancelled immediately
+    c3 = client.post(f"/api/jobs/{j3}/cancel")
+    assert c3.status_code == 200
+    assert c3.json()["status"] == "cancelled"
+
+    # Let j1 finish -> j2 runs next strictly after j1 ends
+    gate.set()
+    with client.stream("GET", f"/api/jobs/{j2}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+    assert events[-1]["status"] == "done"
+
+    assert running_count["max"] == 1
+    assert order == [
+        f"start:{tmp_path / 'job1.mp4'}",
+        f"end:{tmp_path / 'job1.mp4'}",
+        f"start:{tmp_path / 'job2.mp4'}",
+        f"end:{tmp_path / 'job2.mp4'}",
+    ]
+
+    # Clear finished removes all completed/cancelled jobs
+    cleared = client.post("/api/jobs/clear-finished")
+    assert cleared.status_code == 200
+    assert cleared.json()["removed"] == 3
+    assert client.get("/api/jobs").json()["jobs"] == []
+
+
+def test_bulk_render_endpoint_base_and_items_modes(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    def fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        out = Path(cfg.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+        return out
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", fake_pipeline)
+
+    def _make_cbz(name: str) -> bytes:
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as iz:
+            iz.writestr(name, b"img")
+        return b.getvalue()
+
+    series_zip = tmp_path / "BulkSeries.zip"
+    with zipfile.ZipFile(series_zip, "w") as oz:
+        oz.writestr("Chapter 1.cbz", _make_cbz("001.png"))
+        oz.writestr("Chapter 2.cbz", _make_cbz("001.png"))
+        oz.writestr("Chapter 3.cbz", _make_cbz("001.png"))
+
+    out_dir = tmp_path / "out"
+    client = TestClient(create_app())
+
+    # Base mode: splits 3-chapter archive into 3 distinct queued jobs
+    res_base = client.post(
+        "/api/render/bulk",
+        json={
+            "base": {"source": str(series_zip), "mode": "recap", "fast": True},
+            "chapters_per_job": 1,
+            "output_dir": str(out_dir),
+        },
+    )
+    assert res_base.status_code == 202
+    jobs_base = res_base.json()["jobs"]
+    assert len(jobs_base) == 3
+
+    last_id = jobs_base[-1]["job_id"]
+    with client.stream("GET", f"/api/jobs/{last_id}/events") as stream:
+        ev = _parse_sse_events("".join(stream.iter_text()))
+    assert ev[-1]["status"] == "done"
+
+    outputs = sorted(p.name for p in out_dir.glob("*.mp4"))
+    assert len(outputs) == 3
+
+    # Items mode: queues explicit list of archives with unique output paths
+    res_items = client.post(
+        "/api/render/bulk",
+        json={
+            "items": [
+                {"source": str(series_zip), "label": "Pack A"},
+                {"source": str(series_zip), "label": "Pack B"},
+            ],
+            "output_dir": str(tmp_path / "out_items"),
+        },
+    )
+    assert res_items.status_code == 202
+    jobs_items = res_items.json()["jobs"]
+    assert [j["label"] for j in jobs_items] == ["Pack A", "Pack B"]
+    with client.stream("GET", f"/api/jobs/{jobs_items[-1]['job_id']}/events") as stream:
+        ev2 = _parse_sse_events("".join(stream.iter_text()))
+    assert ev2[-1]["status"] == "done"
+    assert len(list((tmp_path / "out_items").glob("*.mp4"))) == 2
+
+
+def test_prep_prompt_multiple_sources_list(tmp_path, monkeypatch):
+    import zipfile
+    import cv2
+    import numpy as np
+
+    prep_dir = tmp_path / "prep_multi"
+    monkeypatch.setenv("MANHWA_RECAP_PREP_DIR", str(prep_dir))
+
+    panel = np.full((600, 360, 3), 50, dtype=np.uint8)
+    cv2.rectangle(panel, (30, 30), (330, 570), (200, 120, 40), 6)
+    panel[:20, :] = 0
+    panel[-20:, :] = 0
+    ok, png_buf = cv2.imencode(".png", panel)
+    assert ok
+
+    cbz1 = tmp_path / "Chapter_5.cbz"
+    cbz2 = tmp_path / "Chapter_6.cbz"
+    for p in (cbz1, cbz2):
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("001.png", png_buf.tobytes())
+
+    client = TestClient(create_app())
+    res = client.post(
+        "/api/prep-prompt",
+        json={"sources": [str(cbz1), str(cbz2)], "source_id": "archive"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["chapters"]) == 2
+    assert [c["chapter_id"] for c in body["chapters"]] == ["Chapter_5", "Chapter_6"]
+    assert "Chapter_5" in body["combined_prompt_text"]
+    assert "Chapter_6" in body["combined_prompt_text"]
+    assert "JSON array" in body["combined_prompt_text"]
+
