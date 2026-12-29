@@ -462,6 +462,95 @@ def test_caption_renderer_outline_style_and_active_pop():
     assert corner_diff < 20
 
 
+def test_caption_chunking_splits_interior_em_dash():
+    words = [
+        WordTiming(text="odorless", start=0.0, end=0.5),
+        WordTiming(text="trap—while", start=0.5, end=1.3),
+        WordTiming(text="the", start=1.3, end=1.6),
+    ]
+    chunks = chunk_captions(words, max_words=6, max_chars=28)
+    assert [c.text for c in chunks] == ["odorless trap—", "while the"]
+    assert chunks[0].start == pytest.approx(0.0)
+    assert chunks[1].end == pytest.approx(1.6)
+    assert chunks[0].end == pytest.approx(chunks[1].start)
+    assert chunks[0].words[-1].text == "trap—"
+    assert chunks[1].words[0].text == "while"
+
+    remapped = remap_display_words("odorless trap—while the", words)
+    assert [w.text for w in remapped] == ["odorless", "trap—", "while", "the"]
+    assert remapped[0].start == pytest.approx(0.0)
+    assert remapped[-1].end == pytest.approx(1.6)
+    for i in range(1, len(remapped)):
+        assert remapped[i].start >= remapped[i - 1].end - 1e-9
+
+
+def test_caption_renderer_baseline_alignment_zero_jitter_and_balanced_wrap():
+    from PIL import ImageDraw
+
+    # 1. Zero jitter across active karaoke words for "training once they return."
+    words = [
+        WordTiming(text="training", start=0.0, end=0.4),
+        WordTiming(text="once", start=0.4, end=0.8),
+        WordTiming(text="they", start=0.8, end=1.2),
+        WordTiming(text="return.", start=1.2, end=1.6),
+    ]
+    chunks = chunk_captions(words)
+    assert len(chunks) == 1
+    renderer = CaptionRenderer(chunks, width=1080, height=1920, style="outline")
+    boxes = []
+    for active_idx in (-1, 0, 1, 2, 3):
+        x0, y0, _rgb, alpha = renderer._build_pill(1080, 1920, 0, active_idx)
+        boxes.append((x0, y0, alpha.shape[1], alpha.shape[0]))
+    assert len(set(boxes)) == 1, f"Layout jitter detected across active_idx: {boxes}"
+
+    # 2. Balanced 2-line wrap (no single-word orphan like 4+1)
+    poison_tokens = ["He", "gloats", "his", "Shadow", "Poison"]
+    poison_words = [
+        WordTiming(text=t, start=float(i) * 0.3, end=float(i + 1) * 0.3)
+        for i, t in enumerate(poison_tokens)
+    ]
+    p_chunks = chunk_captions(poison_words, max_words=6, max_chars=28)
+    p_renderer = CaptionRenderer(p_chunks, width=1080, height=1920, style="outline")
+    from PIL import Image as PILImage
+
+    dummy = PILImage.new("RGBA", (1, 1), (0, 0, 0, 0))
+    dummy_draw = ImageDraw.Draw(dummy)
+    font = p_renderer._get_font(56)
+    active_font = p_renderer._get_font(int(round(56 * p_renderer.active_scale)))
+    widths, space_w, _top, _bot, _lh = p_renderer._measure_word_widths(
+        dummy_draw, poison_tokens, font, active_font, stroke_w=6, is_outline=True
+    )
+    # Constrain width to force wrapping below full single-line width
+    total_w = sum(widths) + space_w * (len(widths) - 1)
+    lines = p_renderer._wrap_tokens(poison_tokens, widths, space_w, max_inner_w=total_w * 0.72)
+    assert len(lines) == 2
+    assert len(lines[0]) >= 2 and len(lines[1]) >= 2
+
+    # 3. Words with ("Hgy") and without ("H") descenders share baseline pixel row
+    r_desc = CaptionRenderer(
+        chunk_captions([WordTiming(text="Hgy", start=0.0, end=1.0)]),
+        width=1080,
+        height=1920,
+        style="outline",
+    )
+    r_flat = CaptionRenderer(
+        chunk_captions([WordTiming(text="H", start=0.0, end=1.0)]),
+        width=1080,
+        height=1920,
+        style="outline",
+    )
+    base = np.zeros((1920, 1080, 3), dtype=np.uint8)
+    f_desc = r_desc.stamp(base, 0.5, karaoke=False)
+    f_flat = r_flat.stamp(base, 0.5, karaoke=False)
+    # Check bright white fill pixels: top of 'H' must align within 1px
+    # while descender 'g'/'y' extends clearly lower than flat 'H'.
+    desc_ys = np.where(f_desc.min(axis=2) > 200)[0]
+    flat_ys = np.where(f_flat.min(axis=2) > 200)[0]
+    assert desc_ys.size > 0 and flat_ys.size > 0
+    assert abs(int(desc_ys.min()) - int(flat_ys.min())) <= 1
+    assert int(desc_ys.max()) > int(flat_ys.max()) + 4
+
+
 def test_build_mood_reactive_bgm_procedural_and_custom_file(tmp_path: Path):
     from manhwa_recap.audio import build_mood_reactive_bgm
 
@@ -631,5 +720,37 @@ def test_time_stretch_audio_preserves_stereo_and_scales_duration():
 
     with pytest.raises(ValueError, match="speed"):
         time_stretch_audio(stereo, 3.0, sr=sr)
+
+
+def test_caption_renderer_rgba_and_chunk_layout_cache(monkeypatch):
+    words = [
+        WordTiming(text="Fast", start=0.0, end=0.4),
+        WordTiming(text="outline", start=0.4, end=0.8),
+        WordTiming(text="captions.", start=0.8, end=1.2),
+    ]
+    renderer = CaptionRenderer(chunk_captions(words), width=720, height=1280, style="outline")
+    base_rgba = np.full((1280, 720, 4), (20, 30, 40, 255), dtype=np.uint8)
+
+    measure_calls = {"n": 0}
+    orig_measure = renderer._measure_word_widths
+
+    def counting_measure(*args, **kwargs):
+        measure_calls["n"] += 1
+        return orig_measure(*args, **kwargs)
+
+    monkeypatch.setattr(renderer, "_measure_word_widths", counting_measure)
+
+    out0 = renderer.stamp(base_rgba, 0.2, karaoke=True, in_place=False)
+    out1 = renderer.stamp(base_rgba, 0.6, karaoke=True, in_place=False)
+    out2 = renderer.stamp(base_rgba, 1.0, karaoke=True, in_place=False)
+
+    assert out0.shape == (1280, 720, 4)
+    assert out1.shape == (1280, 720, 4)
+    assert out2.shape == (1280, 720, 4)
+    assert int(out0[:, :, 3].min()) == 255
+    assert not np.array_equal(out0[:, :, :3], out1[:, :, :3])
+    # Layout measurement (and pre-blurred shadow) runs ONLY once per chunk across all karaoke words
+    assert measure_calls["n"] == 1
+    assert len(renderer._chunk_layout_cache) == 1
 
 

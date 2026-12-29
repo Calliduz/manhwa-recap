@@ -380,6 +380,142 @@ def test_synthesize_chapter_edge_fallback_word_timings(
     assert all(words[i].end <= words[i + 1].start + 1e-6 for i in range(len(words) - 1))
 
 
+def test_synthesize_chapter_edge_retries_and_sentence_boundary_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import manhwa_recap.tts as tts_mod
+
+    monkeypatch.setattr(tts_mod, "_EDGE_RETRY_BASE_DELAY_S", 0.0)
+    monkeypatch.setattr(tts_mod, "_EDGE_BATCH_PACE_S", 0.0)
+
+    wav_bytes = _make_wav_bytes(tone_s=0.40, lead_silence_s=0.0, trail_silence_s=0.0)
+
+    # Part A: transient error then empty audio, succeeds on attempt 3 with WordBoundary
+    attempts_a: list[str] = []
+
+    class FakeCommunicateTransient:
+        def __init__(self, text: str, voice: str, *, boundary: str = "SentenceBoundary", **_: Any) -> None:
+            self.boundary = boundary
+            attempts_a.append(boundary)
+
+        async def stream(self):
+            idx = len(attempts_a)
+            if idx == 1:
+                raise RuntimeError("close code 1006")
+            if idx == 2:
+                return
+            yield {"type": "audio", "data": wav_bytes}
+            yield {
+                "type": "WordBoundary",
+                "offset": int(0.05 * 1e7),
+                "duration": int(0.15 * 1e7),
+                "text": "Hello",
+            }
+            yield {
+                "type": "WordBoundary",
+                "offset": int(0.22 * 1e7),
+                "duration": int(0.15 * 1e7),
+                "text": "world.",
+            }
+
+    fake_edge_a = types.ModuleType("edge_tts")
+    fake_edge_a.Communicate = FakeCommunicateTransient  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "edge_tts", fake_edge_a)
+
+    bs_a = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[Beat(id="b01", panels=["p1"], text="Hello world.", mood="calm")],
+    )
+    res_a = synthesize_chapter(bs_a, tmp_path / "edge_retry_a", provider="edge")
+    assert attempts_a == ["WordBoundary", "WordBoundary", "WordBoundary"]
+    assert [w.text for w in res_a[0].words] == ["Hello", "world."]
+    assert res_a[0].duration_s > 0.0
+
+    # Part B: WordBoundary always fails, succeeds on final SentenceBoundary fallback
+    attempts_b: list[str] = []
+
+    class FakeCommunicateFallback:
+        def __init__(self, text: str, voice: str, *, boundary: str = "SentenceBoundary", **_: Any) -> None:
+            self.boundary = boundary
+            attempts_b.append(boundary)
+
+        async def stream(self):
+            if self.boundary == "WordBoundary":
+                raise RuntimeError("WordBoundary rejected")
+            yield {"type": "audio", "data": wav_bytes}
+
+    fake_edge_b = types.ModuleType("edge_tts")
+    fake_edge_b.Communicate = FakeCommunicateFallback  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "edge_tts", fake_edge_b)
+
+    bs_b = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[Beat(id="b01", panels=["p1"], text="One two three.", mood="calm")],
+    )
+    res_b = synthesize_chapter(bs_b, tmp_path / "edge_retry_b", provider="edge")
+    assert attempts_b[:-1] == ["WordBoundary"] * (tts_mod._EDGE_MAX_ATTEMPTS - 1)
+    assert attempts_b[-1] == "SentenceBoundary"
+    assert [w.text for w in res_b[0].words] == ["One", "two", "three."]
+    assert res_b[0].duration_s > 0.0
+
+
+def test_synthesize_chapter_edge_batch_caches_completed_beats_before_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import manhwa_recap.tts as tts_mod
+
+    monkeypatch.setattr(tts_mod, "_EDGE_RETRY_BASE_DELAY_S", 0.0)
+    monkeypatch.setattr(tts_mod, "_EDGE_BATCH_PACE_S", 0.0)
+    monkeypatch.setattr(tts_mod, "_EDGE_MAX_ATTEMPTS", 2)
+
+    wav_bytes = _make_wav_bytes(tone_s=0.35, lead_silence_s=0.0, trail_silence_s=0.0)
+    allow_beat_2 = {"ok": False}
+    seen_texts: list[str] = []
+
+    class FakeCommunicateBatch:
+        def __init__(self, text: str, voice: str, *, boundary: str = "SentenceBoundary", **_: Any) -> None:
+            self.text = text
+            seen_texts.append(text)
+
+        async def stream(self):
+            if "Second" in self.text and not allow_beat_2["ok"]:
+                raise RuntimeError("transient beat 2 failure")
+            yield {"type": "audio", "data": wav_bytes}
+
+    fake_edge = types.ModuleType("edge_tts")
+    fake_edge.Communicate = FakeCommunicateBatch  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "edge_tts", fake_edge)
+
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="First beat.", mood="calm"),
+            Beat(id="b02", panels=["p2"], text="Second beat.", mood="calm"),
+        ],
+    )
+    cache_dir = tmp_path / "edge_batch_cache"
+
+    with pytest.raises(RuntimeError, match="transient beat 2 failure"):
+        synthesize_chapter(bs, cache_dir, provider="edge")
+
+    # Beat 1 must already be persisted in the cache despite beat 2 failing
+    cached_json = list(cache_dir.glob("*.json"))
+    cached_audio = [p for p in cache_dir.iterdir() if p.suffix in {".wav", ".mp3", ".ogg", ".flac"}]
+    assert len(cached_json) == 1
+    assert len(cached_audio) == 1
+
+    # On retry, beat 1 must come from disk cache and never hit Communicate again
+    seen_texts.clear()
+    allow_beat_2["ok"] = True
+    res = synthesize_chapter(bs, cache_dir, provider="edge")
+    assert len(res) == 2
+    assert all("First" not in t for t in seen_texts)
+    assert any("Second" in t for t in seen_texts)
+
+
 def test_synthesize_chapter_elevenlabs_timestamps_and_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -598,12 +734,16 @@ def test_synthesize_chapter_kokoro_reuses_single_instance(
     fake_mod.Kokoro = FakeKokoro  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_mod)
 
+    import manhwa_recap.tts as tts_mod
+    import onnxruntime as ort
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    monkeypatch.setattr(tts_mod, "_KOKORO_CACHE", None)
+
     models_dir = tmp_path / "models"
     models_dir.mkdir()
-    (models_dir / "kokoro-v1.0.onnx").write_bytes(b"fake")
+    (models_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"fake")
     (models_dir / "voices-v1.0.bin").write_bytes(b"fake")
-
-    import manhwa_recap.tts as tts_mod
 
     monkeypatch.setattr(tts_mod, "MODELS_DIR", models_dir)
 
@@ -618,6 +758,72 @@ def test_synthesize_chapter_kokoro_reuses_single_instance(
     res = synthesize_chapter(bs, tmp_path / "kokoro_cache", provider="kokoro")
     assert len(res) == 2
     assert init_count["n"] == 1
+
+
+def test_load_kokoro_auto_downloads_missing_model_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import manhwa_recap.tts as tts_mod
+    import onnxruntime as ort
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    monkeypatch.setattr(tts_mod, "_KOKORO_CACHE", None)
+
+    init_args: list[tuple[str, str]] = []
+
+    class FakeKokoro:
+        def __init__(self, model_path: str, voices_path: str) -> None:
+            init_args.append((model_path, voices_path))
+
+    fake_mod = types.ModuleType("kokoro_onnx")
+    fake_mod.Kokoro = FakeKokoro  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_mod)
+
+    models_dir = tmp_path / "models"
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", models_dir)
+
+    requested_urls: list[str] = []
+    payloads = {
+        tts_mod._KOKORO_INT8_MODEL_URL: b"onnx-int8-bytes",
+        tts_mod._KOKORO_VOICES_URL: b"voices-bin-bytes",
+    }
+
+    class FakeStreamResp:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def __enter__(self) -> "FakeStreamResp":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_bytes(self, chunk_size: int = 65536):
+            for i in range(0, len(self._data), chunk_size):
+                yield self._data[i : i + chunk_size]
+
+    def fake_stream(method: str, url: str, **kwargs: Any) -> FakeStreamResp:
+        assert method == "GET"
+        requested_urls.append(url)
+        return FakeStreamResp(payloads[url])
+
+    monkeypatch.setattr(tts_mod.httpx, "stream", fake_stream)
+
+    tts_mod._load_kokoro()
+    assert requested_urls == [tts_mod._KOKORO_INT8_MODEL_URL, tts_mod._KOKORO_VOICES_URL]
+    model_path = models_dir / "kokoro-v1.0.int8.onnx"
+    voices_path = models_dir / "voices-v1.0.bin"
+    assert model_path.read_bytes() == b"onnx-int8-bytes"
+    assert voices_path.read_bytes() == b"voices-bin-bytes"
+    assert list(models_dir.glob("*.part")) == []
+    assert init_args == [(str(model_path), str(voices_path))]
+
+    # Second call reuses existing files without additional HTTP requests
+    tts_mod._load_kokoro()
+    assert requested_urls == [tts_mod._KOKORO_INT8_MODEL_URL, tts_mod._KOKORO_VOICES_URL]
 
 
 def test_synthesize_chapter_elevenlabs_model_and_cache_isolation(
@@ -778,4 +984,134 @@ def test_build_timeline_skips_bubble_only_and_enforces_max_panel_frames():
         slot = (segs[idx + 1].start_frame - seg.start_frame) if idx < len(segs) - 1 else seg.n_frames
         assert slot <= 72
     assert segs[-1].start_frame + segs[-1].n_frames == round(11.0 * 24)
+
+
+def test_load_kokoro_singleton_reused_across_chapters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import manhwa_recap.tts as tts_mod
+    import onnxruntime as ort
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+
+    init_count = {"n": 0}
+    tone = (0.25 * np.sin(2.0 * np.pi * 440.0 * np.arange(4800) / 24000.0)).astype(np.float32)
+
+    class FakeKokoro:
+        def __init__(self, model_path: str, voices_path: str) -> None:
+            init_count["n"] += 1
+
+        def create(self, text: str, *, voice: str, speed: float, lang: str) -> tuple[np.ndarray, int]:
+            return tone, 24000
+
+    fake_mod = types.ModuleType("kokoro_onnx")
+    fake_mod.Kokoro = FakeKokoro  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_mod)
+    monkeypatch.setattr(tts_mod, "_KOKORO_CACHE", None)
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"fake")
+    (models_dir / "voices-v1.0.bin").write_bytes(b"fake")
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", models_dir)
+
+    bs1 = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[Beat(id="b01", panels=["p1"], text="Chapter one line.", mood="calm")],
+    )
+    bs2 = BeatSheet(
+        series_title="S",
+        chapter_id="ch02",
+        beats=[Beat(id="b01", panels=["p1"], text="Chapter two line.", mood="calm")],
+    )
+    synthesize_chapter(bs1, tmp_path / "cache1", provider="kokoro")
+    synthesize_chapter(bs2, tmp_path / "cache2", provider="kokoro")
+    assert init_count["n"] == 1
+
+
+def test_kokoro_model_selection_native_speed_and_incremental_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import manhwa_recap.tts as tts_mod
+    import onnxruntime as ort
+
+    # CUDA selects FP32 by default; CPU selects INT8 by default; explicit overrides win
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    assert tts_mod._resolve_kokoro_model_spec(None) == (
+        "kokoro-v1.0.onnx",
+        tts_mod._KOKORO_MODEL_URL,
+        True,
+    )
+    assert tts_mod._resolve_kokoro_model_spec("int8") == (
+        "kokoro-v1.0.int8.onnx",
+        tts_mod._KOKORO_INT8_MODEL_URL,
+        False,
+    )
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    assert tts_mod._resolve_kokoro_model_spec(None) == (
+        "kokoro-v1.0.int8.onnx",
+        tts_mod._KOKORO_INT8_MODEL_URL,
+        False,
+    )
+    assert tts_mod._resolve_kokoro_model_spec("fp32") == (
+        "kokoro-v1.0.onnx",
+        tts_mod._KOKORO_MODEL_URL,
+        False,
+    )
+
+    # Native speed forwarded, cache key isolated by speed, and completed beat persisted before error
+    tone = (0.25 * np.sin(2.0 * np.pi * 440.0 * np.arange(4800) / 24000.0)).astype(np.float32)
+    seen_speeds: list[float] = []
+    fail_second = {"on": True}
+
+    class FakeKokoro:
+        def __init__(self, model_path: str, voices_path: str) -> None:
+            pass
+
+        def create(self, text: str, *, voice: str, speed: float, lang: str) -> tuple[np.ndarray, int]:
+            seen_speeds.append(speed)
+            if "Second" in text and fail_second["on"]:
+                raise RuntimeError("mid-chapter stop")
+            return tone, 24000
+
+    fake_mod = types.ModuleType("kokoro_onnx")
+    fake_mod.Kokoro = FakeKokoro  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_mod)
+    monkeypatch.setattr(tts_mod, "_KOKORO_CACHE", None)
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"fake")
+    (models_dir / "voices-v1.0.bin").write_bytes(b"fake")
+    monkeypatch.setattr(tts_mod, "MODELS_DIR", models_dir)
+
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="First beat.", mood="calm"),
+            Beat(id="b02", panels=["p2"], text="Second beat.", mood="calm"),
+        ],
+    )
+    cache_dir = tmp_path / "kokoro_inc_cache"
+    with pytest.raises(RuntimeError, match="mid-chapter stop"):
+        synthesize_chapter(bs, cache_dir, provider="kokoro", speed=1.2)
+
+    # First beat must already be cached on disk despite second beat failing
+    assert len(list(cache_dir.glob("*.wav"))) == 1
+    assert len(list(cache_dir.glob("*.json"))) == 1
+    assert seen_speeds == [1.2, 1.2]
+
+    # Retrying at same speed reuses first beat; different speed gets its own cache entry
+    seen_speeds.clear()
+    fail_second["on"] = False
+    res_fast = synthesize_chapter(bs, cache_dir, provider="kokoro", speed=1.2)
+    assert seen_speeds == [1.2]
+    assert len(res_fast) == 2
+
+    seen_speeds.clear()
+    res_norm = synthesize_chapter(bs, cache_dir, provider="kokoro", speed=1.0)
+    assert seen_speeds == [1.0, 1.0]
+    assert res_norm[0].audio_path != res_fast[0].audio_path
 

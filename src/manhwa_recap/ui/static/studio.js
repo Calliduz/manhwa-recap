@@ -51,6 +51,8 @@
       scriptEstimate: null,
       readableScript: "",
       voChunks: [],
+      scriptHasHook: false,
+      scriptHookPreview: "",
       isSubmitting: false,
     };
 
@@ -65,8 +67,11 @@
     const byoUploadProgress = el("byo-upload-progress");
     const globalDropOverlay = el("global-drop-overlay");
     const progressBar = el("render-progress");
+    const activeProgressBox = el("active-progress-box");
     const topbarDot = el("topbar-dot");
     const topbarStatus = el("topbar-status");
+    const progJobTitle = el("prog-job-title");
+    const progPct = el("prog-pct");
     const progStage = el("prog-stage");
     const progCount = el("prog-count");
     const progMessage = el("prog-message");
@@ -77,6 +82,8 @@
     const monitorFrame = el("monitor-frame");
     const monitorTitle = el("monitor-title");
     const monitorEmpty = el("monitor-empty");
+    const monitorEmptyTitle = el("monitor-empty-title");
+    const monitorEmptySub = el("monitor-empty-sub");
     const previewVideo = el("preview-video");
     const stageDesignView = el("stage-design-view");
     const stageSafeZones = el("stage-safe-zones");
@@ -207,6 +214,73 @@
       return parts[parts.length - 1] || pathStr;
     }
 
+    function cleanChapterLabel(raw) {
+      if (!raw) return "";
+      let s = String(raw).trim();
+      s = s.replace(/\.(cbz|zip|mp4|mp3|wav|m4a|json)$/i, "");
+      s = s.replace(/^\d{3}_/, "");
+      s = s.replace(/^[0-9a-f]{12}_/i, "");
+      s = s.replace(/_[0-9a-f]{6}$/i, "");
+      s = s.replace(/_+/g, " ").trim();
+      return s || String(raw).trim();
+    }
+
+    function cleanJobLabel(rawLabel) {
+      if (!rawLabel) return "";
+      const m = String(rawLabel).match(/^(.+?)\s*\+\s*(\d+\s+more)$/i);
+      if (m) return `${cleanChapterLabel(m[1])} + ${m[2]}`;
+      return cleanChapterLabel(rawLabel);
+    }
+
+    const STAGE_LABELS = {
+      queued: "Queued",
+      starting: "Starting",
+      align: "Aligning",
+      slice: "Slicing",
+      direct: "Scripting",
+      audio: "Voiceover",
+      onnx: "2.5D Layers",
+      render: "Rendering",
+      resume: "Resumed",
+      mux: "Mastering",
+      done: "Done",
+      cancelled: "Cancelled",
+      error: "Failed",
+    };
+
+    let activeTickBase = null;
+    let activeTickTimer = null;
+
+    function stopActiveTicker() {
+      if (activeTickTimer) {
+        clearInterval(activeTickTimer);
+        activeTickTimer = null;
+      }
+      activeTickBase = null;
+    }
+
+    function renderActiveTimeText(elapsedS, etaS, status) {
+      if (status === "done") return `${formatDuration(elapsedS)} · Done`;
+      if (status === "cancelled" || status === "error") return formatDuration(elapsedS);
+      if (status === "queued") return "Waiting in queue…";
+      const etaLabel = etaS == null ? "Estimating…" : `ETA ${formatDuration(etaS)}`;
+      return `${formatDuration(elapsedS)} · ${etaLabel}`;
+    }
+
+    function ensureActiveTicker() {
+      if (activeTickTimer) return;
+      activeTickTimer = setInterval(() => {
+        if (!activeTickBase) {
+          stopActiveTicker();
+          return;
+        }
+        const delta = Math.max(0, (Date.now() - activeTickBase.ts) / 1000);
+        const liveElapsed = activeTickBase.elapsed_s + delta;
+        const liveEta = activeTickBase.eta_s == null ? null : Math.max(0, activeTickBase.eta_s - delta);
+        progTime.textContent = renderActiveTimeText(liveElapsed, liveEta, "running");
+      }, 1000);
+    }
+
     function announce(message) {
       if (!message) return;
       liveAnnouncer.textContent = "";
@@ -321,6 +395,8 @@
         scriptEstimate: state.scriptEstimate ? { ...state.scriptEstimate } : null,
         readableScript: state.readableScript,
         voChunks: (state.voChunks || []).map((c) => ({ ...c })),
+        scriptHasHook: Boolean(state.scriptHasHook),
+        scriptHookPreview: state.scriptHookPreview || "",
         scriptFileLabel: el("script-file-label").textContent,
         scriptFileTone: el("script-file-label").dataset.tone || "",
         voiceMode: document.querySelector('input[name="voice_mode"]:checked')?.value || "byo",
@@ -381,6 +457,8 @@
         state.scriptEstimate = snap.scriptEstimate || null;
         state.readableScript = snap.readableScript || "";
         state.voChunks = Array.isArray(snap.voChunks) ? snap.voChunks.map((c) => ({ ...c })) : [];
+        state.scriptHasHook = Boolean(snap.scriptHasHook);
+        state.scriptHookPreview = snap.scriptHookPreview || "";
         el("script-file-label").textContent = snap.scriptFileLabel || "No file selected";
         el("script-file-label").dataset.tone = snap.scriptFileTone || "";
 
@@ -1424,8 +1502,13 @@
       el("clear-pasted-script-btn").hidden = !hasScript;
 
       const wrap = el("script-progress-wrap");
+      const prepDetails = el("prep-section-details");
+      const prepBadge = el("prep-section-badge");
       if (!hasScript) {
         wrap.hidden = true;
+        prepBadge.textContent = state.preppedChapters.length > 0
+          ? `${state.preppedChapters.length} ch prepped`
+          : "";
         updateReadinessUI();
         return;
       }
@@ -1440,8 +1523,25 @@
       } else {
         strong.textContent = String(ids.length);
         summary.append(strong, ` ${ids.length === 1 ? "chapter" : "chapters"} ready`);
+        prepDetails.open = false;
       }
-      el("script-progress-chapters").textContent = ids.join(", ");
+      prepBadge.textContent = state.preppedChapters.length > 0
+        ? `${state.preppedChapters.length} ch prepped`
+        : `${ids.length} ch loaded`;
+
+      const cleaned = ids.map((id) => cleanChapterLabel(id));
+      el("script-progress-range").textContent = cleaned.length > 1
+        ? `${cleaned[0]} – ${cleaned[cleaned.length - 1]}`
+        : (cleaned[0] || "View chapters");
+      const pillList = el("script-progress-chapters");
+      pillList.innerHTML = "";
+      cleaned.forEach((lbl, idx) => {
+        const pill = document.createElement("span");
+        pill.className = "chapter-pill";
+        pill.textContent = lbl;
+        pill.title = ids[idx];
+        pillList.appendChild(pill);
+      });
       updateReadinessUI();
     }
 
@@ -1449,14 +1549,18 @@
       el("paste-script-json").value = "";
       el("pasted-script-status").dataset.tone = "";
       el("pasted-script-status").textContent = "No script validated yet";
+      el("prep-section-details").open = true;
       state.uploadedScriptPath = null;
       state.scriptChapterIds = [];
       state.scriptEstimate = null;
       state.readableScript = "";
       state.voChunks = [];
+      state.scriptHasHook = false;
+      state.scriptHookPreview = "";
       el("script-file-label").textContent = "No file selected";
       el("script-file-label").dataset.tone = "";
       el("vo-script-wrap").hidden = true;
+      el("vo-hook-badge").hidden = true;
       el("vo-script-preview").value = "";
       el("vo-chunk-select").innerHTML = "";
       el("vo-chunk-select").hidden = true;
@@ -1478,6 +1582,22 @@
     function syncReadableScriptBox() {
       const hasText = Boolean(state.readableScript && state.readableScript.trim());
       el("vo-script-wrap").hidden = !hasText;
+      const hookBadge = el("vo-hook-badge");
+      if (!hasText) {
+        hookBadge.hidden = true;
+      } else if (state.scriptHasHook) {
+        hookBadge.hidden = false;
+        hookBadge.textContent = "Hook included";
+        hookBadge.dataset.tone = "ok";
+        hookBadge.title = state.scriptHookPreview || "Beat 1 is marked as an opening hook.";
+      } else if (state.scriptHookPreview) {
+        hookBadge.hidden = false;
+        hookBadge.textContent = "Opening line ready";
+        hookBadge.dataset.tone = "";
+        hookBadge.title = state.scriptHookPreview;
+      } else {
+        hookBadge.hidden = true;
+      }
       const sel = el("vo-chunk-select");
       if (!hasText) {
         sel.innerHTML = "";
@@ -1658,12 +1778,19 @@
         state.scriptEstimate = data.estimate || null;
         state.readableScript = data.readable_script || "";
         state.voChunks = data.vo_chunks || [];
+        state.scriptHasHook = Boolean(data.has_hook);
+        state.scriptHookPreview = data.hook_preview || "";
         if (data.ai_studio_style_prompt) {
           el("ai-studio-style-prompt").value = data.ai_studio_style_prompt;
         }
         syncReadableScriptBox();
         syncScriptProgressUI();
         updateElevenLabsEstimate();
+        if (state.readableScript && state.readableScript.trim()) {
+          requestAnimationFrame(() => {
+            el("vo-script-wrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+          });
+        }
 
         const added = data.added_count || 0;
         const replaced = data.replaced_count || 0;
@@ -1735,6 +1862,8 @@
           state.scriptEstimate = estData.estimate || null;
           state.readableScript = estData.readable_script || "";
           state.voChunks = estData.vo_chunks || [];
+          state.scriptHasHook = Boolean(estData.has_hook);
+          state.scriptHookPreview = estData.hook_preview || "";
           if (estData.ai_studio_style_prompt) {
             el("ai-studio-style-prompt").value = estData.ai_studio_style_prompt;
           }
@@ -2497,29 +2626,153 @@
     }
 
     function applyActiveProgress(evt, label = "") {
-      const base = evt.chapter_id ? `${evt.stage} · ${evt.chapter_id}` : (evt.stage || "working");
-      progStage.textContent = label ? `${label} — ${base}` : base;
-      progMessage.textContent = evt.message || "";
+      const displayJob = cleanJobLabel(label) || cleanChapterLabel(evt.chapter_id) || "Render job";
+      progJobTitle.textContent = displayJob;
+      progJobTitle.title = label || displayJob;
+
+      const stageName = STAGE_LABELS[evt.stage] || (evt.stage || "Working");
+      progStage.textContent = evt.chapter_id
+        ? `${stageName} · ${cleanChapterLabel(evt.chapter_id)}`
+        : stageName;
+
+      const cleanMsg = evt.chapter_id
+        ? String(evt.message || "").replace(evt.chapter_id, cleanChapterLabel(evt.chapter_id))
+        : (evt.message || "");
+      progMessage.textContent = cleanMsg;
       progMessage.dataset.tone = evt.status === "error" ? "error" : (evt.status === "done" ? "done" : "");
+
+      const activeState = evt.status === "error"
+        ? "error"
+        : (evt.status === "done" ? "done" : ((evt.status === "running" || evt.status === "queued") ? "true" : "false"));
+      activeProgressBox.dataset.active = activeState;
       progressBar.dataset.status = evt.status || "running";
-      if (evt.total > 0) {
+
+      const hasOverall = typeof evt.progress === "number" && Number.isFinite(evt.progress);
+      if (evt.status === "done") {
+        progressBar.max = 1000;
+        progressBar.value = 1000;
+        progPct.textContent = "100%";
+      } else if (hasOverall) {
+        const clamped = Math.max(0, Math.min(1, evt.progress));
+        progressBar.max = 1000;
+        progressBar.value = Math.round(clamped * 1000);
+        progPct.textContent = `${Math.round(clamped * 100)}%`;
+      } else if (evt.total > 0) {
         progressBar.max = evt.total;
         progressBar.value = Math.min(evt.current, evt.total);
-        progCount.textContent = `${evt.current}/${evt.total}`;
-      } else if (evt.status === "done") {
-        progressBar.max = 100;
-        progressBar.value = 100;
-        progCount.textContent = "Done";
+        progPct.textContent = `${Math.min(100, Math.round((evt.current / evt.total) * 100))}%`;
       } else if (evt.status === "cancelled" || evt.status === "idle") {
-        progressBar.max = 100;
+        progressBar.max = 1000;
         progressBar.value = 0;
-        progCount.textContent = "—";
+        progPct.textContent = "—";
       } else {
         progressBar.removeAttribute("value");
+        progPct.textContent = "…";
+      }
+
+      if (evt.chapter_total > 1 && evt.chapter_index > 0 && evt.total > 0 && evt.stage === "render") {
+        progCount.textContent = `Ch ${evt.chapter_index}/${evt.chapter_total} · ${evt.current}/${evt.total}`;
+      } else if (evt.chapter_total > 1 && evt.chapter_index > 0) {
+        progCount.textContent = `Ch ${evt.chapter_index}/${evt.chapter_total}`;
+      } else if (evt.total > 0) {
+        progCount.textContent = `${evt.current}/${evt.total}`;
+      } else if (evt.status === "done") {
+        progCount.textContent = "Done";
+      } else {
         progCount.textContent = "—";
       }
-      progTime.textContent = `${formatDuration(evt.elapsed_s)} · ETA ${formatDuration(evt.eta_s)}`;
+
+      const elapsedS = Number(evt.elapsed_s) || 0;
+      const etaS = (evt.eta_s == null || !Number.isFinite(Number(evt.eta_s))) ? null : Number(evt.eta_s);
+      progTime.textContent = renderActiveTimeText(elapsedS, etaS, evt.status);
       cancelBtn.hidden = !(evt.status === "running" || evt.status === "queued");
+
+      if (evt.status === "running") {
+        activeTickBase = { ts: Date.now(), elapsed_s: elapsedS, eta_s: etaS, job_id: evt.job_id || "" };
+        ensureActiveTicker();
+      } else {
+        stopActiveTicker();
+      }
+    }
+
+    function appendQueueItemCard(job) {
+      const card = document.createElement("div");
+      card.className = "queue-item";
+      card.dataset.status = job.status;
+
+      const top = document.createElement("div");
+      top.className = "queue-item-top";
+      const title = document.createElement("span");
+      title.className = "queue-item-title";
+      title.textContent = cleanJobLabel(job.label || job.job_id);
+      title.title = job.source || job.label;
+
+      const badge = document.createElement("span");
+      badge.className = "status-pill";
+      if (job.status === "queued") { badge.textContent = `#${job.queue_position || "?"}`; }
+      else if (job.status === "done") { badge.textContent = "Done"; badge.dataset.tone = "ok"; }
+      else if (job.status === "error") { badge.textContent = "Failed"; badge.dataset.tone = "error"; }
+      else if (job.status === "cancelled") { badge.textContent = "Cancelled"; badge.dataset.tone = "warn"; }
+      top.append(title, badge);
+
+      const sub = document.createElement("div");
+      sub.className = "queue-item-sub";
+      const tag = `${job.mode === "cinematic" ? "2.5D" : "Recap"} · ${job.fast ? "720p" : "1080p"}`;
+      if (job.status === "error" && job.error) {
+        sub.textContent = job.error;
+      } else if (job.output_path) {
+        sub.textContent = `${tag} · ${shortName(job.output_path)}`;
+      } else {
+        const cleanMsg = job.chapter_id
+          ? String(job.message || "").replace(job.chapter_id, cleanChapterLabel(job.chapter_id))
+          : (job.message || job.status);
+        sub.textContent = `${tag} · ${cleanMsg}`;
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "queue-item-actions";
+      if (job.status === "queued" && !job.done) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "compact ghost";
+        btn.textContent = "Remove";
+        btn.addEventListener("click", () => removeJob(job.job_id));
+        actions.appendChild(btn);
+      } else if (job.done) {
+        if (job.status === "done") {
+          const prevBtn = document.createElement("button");
+          prevBtn.type = "button";
+          prevBtn.className = "compact";
+          prevBtn.textContent = state.previewJobId === job.job_id ? "Playing" : "Preview";
+          prevBtn.addEventListener("click", () => {
+            loadPreviewForJob(job);
+            renderQueueUI();
+          });
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "compact ghost";
+          openBtn.textContent = "Folder";
+          openBtn.addEventListener("click", () => openFolderForJob(job.job_id));
+          actions.append(prevBtn, openBtn);
+        }
+        if ((job.status === "error" || job.status === "cancelled") && job.can_retry !== false) {
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "compact";
+          retryBtn.textContent = "Retry";
+          retryBtn.addEventListener("click", () => retryJob(job.job_id));
+          actions.appendChild(retryBtn);
+        }
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "compact ghost";
+        rmBtn.textContent = "Dismiss";
+        rmBtn.addEventListener("click", () => removeJob(job.job_id));
+        actions.appendChild(rmBtn);
+      }
+
+      card.append(top, sub, actions);
+      queueList.appendChild(card);
     }
 
     function renderQueueUI() {
@@ -2532,11 +2785,13 @@
       if (running) {
         setTopbarState("running", queued.length ? `Rendering · ${queued.length} queued` : "Rendering");
         queueSummary.textContent = queued.length ? `1 active · ${queued.length} queued` : "1 active";
-        if (running.total > 0) {
-          const pct = Math.min(100, Math.round((running.current / running.total) * 100));
-          document.title = `[${pct}%] Rendering · ${BASE_TITLE}`;
-        } else {
-          document.title = `Rendering · ${BASE_TITLE}`;
+        const pct = (typeof running.progress === "number" && Number.isFinite(running.progress))
+          ? Math.min(100, Math.round(running.progress * 100))
+          : (running.total > 0 ? Math.min(100, Math.round((running.current / running.total) * 100)) : null);
+        document.title = pct != null ? `[${pct}%] Rendering · ${BASE_TITLE}` : `Rendering · ${BASE_TITLE}`;
+        if (!state.previewJobId) {
+          monitorEmptyTitle.textContent = "Rendering in progress…";
+          monitorEmptySub.textContent = "Preview unlocks automatically when export finishes";
         }
       } else if (queued.length) {
         setTopbarState("running", `${queued.length} queued`);
@@ -2554,25 +2809,32 @@
         setTopbarState("idle", "Ready");
         queueSummary.textContent = "Idle";
         document.title = BASE_TITLE;
+        if (!state.previewJobId) {
+          monitorEmptyTitle.textContent = "No rendered video yet";
+          monitorEmptySub.textContent = "Click Preview on a completed queue job";
+        }
       }
 
       clearFinishedBtn.hidden = finished.length === 0;
-      if (running) applyActiveProgress(running, running.label);
-      else if (queued.length) applyActiveProgress(queued[0], queued[0].label);
-      else if (finished.length) applyActiveProgress(finished[finished.length - 1], finished[finished.length - 1].label);
-      else {
-        progStage.textContent = "Idle";
-        progCount.textContent = "—";
-        progMessage.dataset.tone = "";
-        progMessage.textContent = "Add chapters and script to start rendering.";
-        progTime.textContent = "0:00 · ETA —";
-        progressBar.dataset.status = "idle";
-        progressBar.max = 100;
-        progressBar.value = 0;
+      if (running) {
+        activeProgressBox.hidden = false;
+        applyActiveProgress(running, running.label);
+      } else if (queued.length) {
+        activeProgressBox.hidden = false;
+        applyActiveProgress(queued[0], queued[0].label);
+      } else if (finished.length && (finished[finished.length - 1].status === "error")) {
+        activeProgressBox.hidden = false;
+        applyActiveProgress(finished[finished.length - 1], finished[finished.length - 1].label);
+      } else {
+        stopActiveTicker();
+        activeProgressBox.hidden = true;
+        activeProgressBox.dataset.active = "false";
         cancelBtn.hidden = true;
       }
 
       queueList.innerHTML = "";
+      const nonRunningQueued = running ? queued : queued.slice(1);
+      const hasOther = nonRunningQueued.length > 0 || finished.length > 0;
       if (!jobs.length) {
         const empty = document.createElement("div");
         empty.className = "queue-empty";
@@ -2580,86 +2842,23 @@
         queueList.appendChild(empty);
         return;
       }
+      if (!hasOther && running) {
+        return;
+      }
 
-      for (const job of jobs) {
-        const card = document.createElement("div");
-        card.className = "queue-item";
-        card.dataset.status = job.status;
-
-        const top = document.createElement("div");
-        top.className = "queue-item-top";
-        const title = document.createElement("span");
-        title.className = "queue-item-title";
-        title.textContent = job.label || job.job_id;
-        title.title = job.source || job.label;
-
-        const badge = document.createElement("span");
-        badge.className = "status-pill";
-        if (job.status === "running") { badge.textContent = "Rendering"; badge.dataset.tone = "accent"; }
-        else if (job.status === "queued") { badge.textContent = `#${job.queue_position || "?"}`; }
-        else if (job.status === "done") { badge.textContent = "Done"; badge.dataset.tone = "ok"; }
-        else if (job.status === "error") { badge.textContent = "Failed"; badge.dataset.tone = "error"; }
-        else if (job.status === "cancelled") { badge.textContent = "Cancelled"; badge.dataset.tone = "warn"; }
-        top.append(title, badge);
-
-        const sub = document.createElement("div");
-        sub.className = "queue-item-sub";
-        const tag = `${job.mode === "cinematic" ? "2.5D" : "Recap"} · ${job.fast ? "720p" : "1080p"}`;
-        sub.textContent = job.status === "error" && job.error
-          ? job.error
-          : (job.output_path ? `${tag} · ${shortName(job.output_path)}` : `${tag} · ${job.message || job.status}`);
-
-        const actions = document.createElement("div");
-        actions.className = "queue-item-actions";
-        if (job.status === "running" && !job.done) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "compact danger";
-          btn.textContent = "Cancel";
-          btn.addEventListener("click", () => cancelJob(job.job_id));
-          actions.appendChild(btn);
-        } else if (job.status === "queued" && !job.done) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "compact ghost";
-          btn.textContent = "Remove";
-          btn.addEventListener("click", () => removeJob(job.job_id));
-          actions.appendChild(btn);
-        } else if (job.done) {
-          if (job.status === "done") {
-            const prevBtn = document.createElement("button");
-            prevBtn.type = "button";
-            prevBtn.className = "compact";
-            prevBtn.textContent = state.previewJobId === job.job_id ? "Playing" : "Preview";
-            prevBtn.addEventListener("click", () => {
-              loadPreviewForJob(job);
-              renderQueueUI();
-            });
-            const openBtn = document.createElement("button");
-            openBtn.type = "button";
-            openBtn.className = "compact ghost";
-            openBtn.textContent = "Folder";
-            openBtn.addEventListener("click", () => openFolderForJob(job.job_id));
-            actions.append(prevBtn, openBtn);
-          }
-          if ((job.status === "error" || job.status === "cancelled") && job.can_retry !== false) {
-            const retryBtn = document.createElement("button");
-            retryBtn.type = "button";
-            retryBtn.className = "compact";
-            retryBtn.textContent = "Retry";
-            retryBtn.addEventListener("click", () => retryJob(job.job_id));
-            actions.appendChild(retryBtn);
-          }
-          const rmBtn = document.createElement("button");
-          rmBtn.type = "button";
-          rmBtn.className = "compact ghost";
-          rmBtn.textContent = "Dismiss";
-          rmBtn.addEventListener("click", () => removeJob(job.job_id));
-          actions.appendChild(rmBtn);
-        }
-
-        card.append(top, sub, actions);
-        queueList.appendChild(card);
+      if (nonRunningQueued.length > 0) {
+        const lbl = document.createElement("div");
+        lbl.className = "queue-section-label";
+        lbl.textContent = `Up Next (${nonRunningQueued.length})`;
+        queueList.appendChild(lbl);
+        nonRunningQueued.forEach((job) => appendQueueItemCard(job));
+      }
+      if (finished.length > 0) {
+        const lbl = document.createElement("div");
+        lbl.className = "queue-section-label";
+        lbl.textContent = `History (${finished.length})`;
+        queueList.appendChild(lbl);
+        finished.forEach((job) => appendQueueItemCard(job));
       }
     }
 
@@ -2740,6 +2939,9 @@
               current: evt.current,
               total: evt.total,
               chapter_id: evt.chapter_id,
+              chapter_index: evt.chapter_index ?? state.jobs[idx].chapter_index,
+              chapter_total: evt.chapter_total ?? state.jobs[idx].chapter_total,
+              progress: evt.progress !== undefined ? evt.progress : state.jobs[idx].progress,
               elapsed_s: evt.elapsed_s,
               eta_s: evt.eta_s,
               status: evt.status,
@@ -2837,7 +3039,7 @@
                 sources: state.bulkArchives.map((a) => a.path),
                 source_id: "archive",
                 output: outVal,
-                label: `${firstStem} + ${state.bulkArchives.length - 1} more`,
+                label: `${cleanChapterLabel(firstStem)} + ${state.bulkArchives.length - 1} more`,
                 script_path: scriptPath,
                 audio_path: activeAudioPath,
               }),
@@ -2850,7 +3052,7 @@
               ...shared,
               source: arch.path,
               source_id: "archive",
-              label: arch.filename.replace(/\.(cbz|zip)$/i, ""),
+              label: cleanChapterLabel(arch.filename),
               script_path: scriptPath,
               audio_path: arch.audio_path || null,
             }));

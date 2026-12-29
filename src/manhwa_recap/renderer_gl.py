@@ -215,7 +215,12 @@ def _try_init_moderngl(width: int, height: int) -> Any | None:
         logger.debug("ModernGL import unavailable: %s", exc)
         return None
 
-    for kwargs in ({"require": 330}, {}):
+    for kwargs in (
+        {"require": 330},
+        {},
+        {"require": 330, "backend": "egl"},
+        {"backend": "egl"},
+    ):
         try:
             ctx = moderngl.create_standalone_context(**kwargs)
             return ctx
@@ -247,8 +252,9 @@ class GLRenderer:
         frag_src = _FRAG_CINEMATIC if mode == "cinematic" else _FRAG_RECAP
         self._prog = ctx.program(vertex_shader=_VERT_SHADER, fragment_shader=frag_src)
         self._vao = ctx.simple_vertex_array(self._prog, self._vbo, "in_pos")
-        self._fbo_tex = ctx.texture((self.width, self.height), components=3)
+        self._fbo_tex = ctx.texture((self.width, self.height), components=4)
         self._fbo = ctx.framebuffer(color_attachments=[self._fbo_tex])
+        self._read_buf = np.empty((self.height, self.width, 4), dtype=np.uint8)
 
         # 1x1 dummy textures bound to unused samplers in cinematic mode.
         self._dummy_rgba = self._make_texture(np.zeros((1, 1, 4), dtype=np.uint8), components=4)
@@ -341,8 +347,9 @@ class GLRenderer:
         input_is_bgr: bool = False,
         subject_x: float = 0.5,
         subject_y: float = 0.45,
+        return_rgba: bool = False,
     ) -> np.ndarray:
-        """Render one RGB24 ``(height, width, 3)`` uint8 frame via ModernGL."""
+        """Render one RGB24 ``(height, width, 3)`` (or RGBA ``(height, width, 4)``) uint8 frame via ModernGL."""
         if self._closed:
             raise RuntimeError("GLRenderer is closed")
 
@@ -460,14 +467,24 @@ class GLRenderer:
         self._ctx.viewport = (0, 0, self.width, self.height)
         self._vao.render(mode=self._ctx.TRIANGLE_STRIP)
 
-        out = np.empty((self.height, self.width, 3), dtype=np.uint8)
-        if hasattr(self._fbo, "read_into"):
-            self._fbo.read_into(out, components=3, alignment=1)
-        else:
-            raw = self._fbo.read(components=3, alignment=1)
-            out[:] = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 3))
+        needs_vfx = bool(self.mode == "cinematic" and vfx and vfx != "none")
+        if return_rgba and not needs_vfx:
+            out_rgba = np.empty((self.height, self.width, 4), dtype=np.uint8)
+            if hasattr(self._fbo, "read_into"):
+                self._fbo.read_into(out_rgba, components=4, alignment=4)
+            else:
+                raw = self._fbo.read(components=4, alignment=4)
+                out_rgba[:] = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 4))
+            return out_rgba
 
-        if self.mode == "cinematic" and vfx and vfx != "none":
+        if hasattr(self._fbo, "read_into"):
+            self._fbo.read_into(self._read_buf, components=4, alignment=4)
+        else:
+            raw = self._fbo.read(components=4, alignment=4)
+            self._read_buf[:] = np.frombuffer(raw, dtype=np.uint8).reshape((self.height, self.width, 4))
+
+        out = np.ascontiguousarray(self._read_buf[:, :, :3])
+        if needs_vfx:
             out = apply_vfx(out, vfx, local_t=local_t, global_t=global_t, u=u, impact_guard=impact_guard)
 
         return np.ascontiguousarray(out)

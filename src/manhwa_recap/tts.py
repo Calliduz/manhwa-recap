@@ -13,7 +13,8 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any
+import threading
+from typing import Any, Callable
 import wave
 
 import av
@@ -288,31 +289,58 @@ def _find_cached_audio(cache_dir: Path, digest: str) -> Path | None:
     return None
 
 
+_EDGE_MAX_ATTEMPTS = 4
+_EDGE_RETRY_BASE_DELAY_S = 1.0
+_EDGE_BATCH_CONCURRENCY = 2
+_EDGE_BATCH_PACE_S = 0.15
+
+
 def _synthesize_edge_async_single(
     edge_tts_mod: Any,
     tts_text: str,
     voice: str,
 ) -> Any:
     async def _run() -> tuple[bytes, str, list[WordTiming]]:
-        comm = edge_tts_mod.Communicate(text=tts_text, voice=voice, boundary="WordBoundary")
-        audio_parts: list[bytes] = []
-        words: list[WordTiming] = []
-        async for chunk in comm.stream():
-            ctype = chunk.get("type")
-            if ctype == "audio":
-                audio_parts.append(chunk["data"])
-            elif ctype == "WordBoundary":
-                offset_s = float(chunk.get("offset", 0)) / 1e7
-                dur_s = float(chunk.get("duration", 0)) / 1e7
-                word_txt = str(chunk.get("text", "")).strip()
-                if word_txt:
-                    words.append(
-                        WordTiming(text=word_txt, start=offset_s, end=offset_s + max(0.0, dur_s))
-                    )
-        audio_bytes = b"".join(audio_parts)
-        if not audio_bytes:
-            raise RuntimeError("Edge TTS returned empty audio stream.")
-        return audio_bytes, _audio_ext(audio_bytes, ".mp3"), words
+        max_attempts = max(1, _EDGE_MAX_ATTEMPTS)
+        for attempt in range(max_attempts):
+            boundary = (
+                "SentenceBoundary"
+                if (max_attempts > 1 and attempt == max_attempts - 1)
+                else "WordBoundary"
+            )
+            try:
+                comm = edge_tts_mod.Communicate(text=tts_text, voice=voice, boundary=boundary)
+                audio_parts: list[bytes] = []
+                words: list[WordTiming] = []
+                async for chunk in comm.stream():
+                    ctype = chunk.get("type")
+                    if ctype == "audio":
+                        audio_parts.append(chunk["data"])
+                    elif ctype == "WordBoundary":
+                        offset_s = float(chunk.get("offset", 0)) / 1e7
+                        dur_s = float(chunk.get("duration", 0)) / 1e7
+                        word_txt = str(chunk.get("text", "")).strip()
+                        if word_txt:
+                            words.append(
+                                WordTiming(
+                                    text=word_txt,
+                                    start=offset_s,
+                                    end=offset_s + max(0.0, dur_s),
+                                )
+                            )
+                audio_bytes = b"".join(audio_parts)
+                if not audio_bytes:
+                    raise RuntimeError("Edge TTS returned empty audio stream.")
+                return audio_bytes, _audio_ext(audio_bytes, ".mp3"), words
+            except (ValueError, TypeError):
+                raise
+            except Exception:
+                if attempt + 1 >= max_attempts:
+                    raise
+                delay_s = _EDGE_RETRY_BASE_DELAY_S * (2 ** attempt)
+                if delay_s > 0.0:
+                    await asyncio.sleep(delay_s)
+        raise RuntimeError("Edge TTS failed after exhausting retries.")
 
     return _run()
 
@@ -326,19 +354,28 @@ def _synthesize_edge(tts_text: str, voice: str) -> tuple[bytes, str, list[WordTi
 def _synthesize_edge_batch(
     items: list[tuple[str, str]],
     voice: str,
-    max_concurrency: int = 4,
+    max_concurrency: int = _EDGE_BATCH_CONCURRENCY,
+    on_item: Callable[[str, tuple[bytes, str, list[WordTiming]]], None] | None = None,
 ) -> dict[str, tuple[bytes, str, list[WordTiming]]]:
     import edge_tts
 
     async def _run_batch() -> dict[str, tuple[bytes, str, list[WordTiming]]]:
         sem = asyncio.Semaphore(max(1, max_concurrency))
 
-        async def _one(digest: str, text: str) -> tuple[str, tuple[bytes, str, list[WordTiming]]]:
+        async def _one(
+            idx: int,
+            digest: str,
+            text: str,
+        ) -> tuple[str, tuple[bytes, str, list[WordTiming]]]:
             async with sem:
+                if _EDGE_BATCH_PACE_S > 0.0 and idx > 0:
+                    await asyncio.sleep(_EDGE_BATCH_PACE_S)
                 res = await _synthesize_edge_async_single(edge_tts, text, voice)
+                if on_item is not None:
+                    on_item(digest, res)
                 return digest, res
 
-        pairs = await asyncio.gather(*(_one(d, t) for d, t in items))
+        pairs = await asyncio.gather(*(_one(i, d, t) for i, (d, t) in enumerate(items)))
         return dict(pairs)
 
     return _run_coro(_run_batch())
@@ -408,7 +445,62 @@ def _synthesize_fish(
     return audio_bytes, _audio_ext(audio_bytes, ".mp3"), []
 
 
-def _load_kokoro() -> Any:
+_KOKORO_MODEL_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
+)
+_KOKORO_INT8_MODEL_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
+)
+_KOKORO_VOICES_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+)
+
+
+def _download_file(url: str, target: Path) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part_path = target.with_name(f"{target.name}.part")
+    timeout = httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
+    try:
+        with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as resp:
+            resp.raise_for_status()
+            with part_path.open("wb") as out:
+                for chunk in resp.iter_bytes(chunk_size=65536):
+                    if chunk:
+                        out.write(chunk)
+        os.replace(part_path, target)
+    except Exception:
+        part_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
+_KOKORO_CACHE_LOCK = threading.Lock()
+_KOKORO_CALL_LOCK = threading.Lock()
+_KOKORO_CACHE: tuple[Any, Path, Path, Any] | None = None
+
+
+def _resolve_kokoro_model_spec(model: str | None = None) -> tuple[str, str, bool]:
+    """Return ``(filename, download_url, use_cuda)`` for Kokoro ONNX."""
+    has_cuda = False
+    try:
+        import onnxruntime as ort
+
+        has_cuda = "CUDAExecutionProvider" in set(ort.get_available_providers())
+    except Exception:
+        has_cuda = False
+
+    cleaned = (model or "").strip().lower()
+    if cleaned in ("fp32", "kokoro-v1.0.onnx"):
+        return "kokoro-v1.0.onnx", _KOKORO_MODEL_URL, has_cuda
+    if cleaned in ("int8", "kokoro-v1.0.int8.onnx"):
+        return "kokoro-v1.0.int8.onnx", _KOKORO_INT8_MODEL_URL, False
+    if has_cuda:
+        return "kokoro-v1.0.onnx", _KOKORO_MODEL_URL, True
+    return "kokoro-v1.0.int8.onnx", _KOKORO_INT8_MODEL_URL, False
+
+
+def _load_kokoro(model: str | None = None) -> Any:
+    global _KOKORO_CACHE
     try:
         from kokoro_onnx import Kokoro
     except ImportError as exc:
@@ -417,25 +509,57 @@ def _load_kokoro() -> Any:
             'Install it with: pip install "manhwa-recap[kokoro]"'
         ) from exc
 
-    model_path = MODELS_DIR / "kokoro-v1.0.onnx"
+    model_filename, model_url, use_cuda = _resolve_kokoro_model_spec(model)
+    model_path = MODELS_DIR / model_filename
     voices_path = MODELS_DIR / "voices-v1.0.bin"
-    if not model_path.exists() or not voices_path.exists():
-        raise FileNotFoundError(
-            f"Kokoro model files not found in {MODELS_DIR}. "
-            "Expected kokoro-v1.0.onnx and voices-v1.0.bin."
-        )
+    with _KOKORO_CACHE_LOCK:
+        if not model_path.exists():
+            _download_file(model_url, model_path)
+        if not voices_path.exists():
+            _download_file(_KOKORO_VOICES_URL, voices_path)
 
-    return Kokoro(str(model_path), str(voices_path))
+        key_model = model_path.resolve()
+        key_voices = voices_path.resolve()
+        if (
+            _KOKORO_CACHE is not None
+            and _KOKORO_CACHE[0] is Kokoro
+            and _KOKORO_CACHE[1] == key_model
+            and _KOKORO_CACHE[2] == key_voices
+        ):
+            return _KOKORO_CACHE[3]
+
+        if hasattr(Kokoro, "from_session"):
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            if use_cuda:
+                providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            else:
+                providers = ["CPUExecutionProvider"]
+                # Cap CPU threads so background TTS prefetch does not starve GL/QSV threads.
+                opts.intra_op_num_threads = max(1, min(2, (os.cpu_count() or 2) // 2))
+                opts.inter_op_num_threads = 1
+            session = ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
+            instance = Kokoro.from_session(session, str(voices_path))
+        else:
+            instance = Kokoro(str(model_path), str(voices_path))
+        _KOKORO_CACHE = (Kokoro, key_model, key_voices, instance)
+        return instance
 
 
 def _synthesize_kokoro(
     tts_text: str,
     voice: str,
     kokoro: Any = None,
+    *,
+    speed: float = 1.0,
+    model: str | None = None,
 ) -> tuple[bytes, str, list[WordTiming]]:
     if kokoro is None:
-        kokoro = _load_kokoro()
-    samples, sr = kokoro.create(tts_text, voice=voice, speed=1.0, lang="en-us")
+        kokoro = _load_kokoro(model=model)
+    with _KOKORO_CALL_LOCK:
+        samples, sr = kokoro.create(tts_text, voice=voice, speed=float(speed), lang="en-us")
     arr = np.asarray(samples, dtype=np.float32)
     if arr.ndim > 1:
         arr = np.mean(arr, axis=-1)
@@ -508,6 +632,7 @@ def synthesize_chapter(
     pronunciations: dict[str, str] | None = None,
     api_keys: dict[str, str] | None = None,
     model: str | None = None,
+    speed: float = 1.0,
 ) -> list[SynthesizedBeat]:
     """Synthesize every beat in ``beat_sheet`` with content-addressed disk caching.
 
@@ -547,6 +672,11 @@ def synthesize_chapter(
         }
         if prov == "elevenlabs" and cleaned_model and cleaned_model != DEFAULT_ELEVENLABS_MODEL:
             key_obj["model"] = cleaned_model
+        if prov == "kokoro":
+            if cleaned_model:
+                key_obj["model"] = cleaned_model
+            if abs(float(speed) - 1.0) > 1e-3:
+                key_obj["speed"] = round(float(speed), 3)
         key_payload = json.dumps(key_obj, sort_keys=True, ensure_ascii=False)
         digest = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
         meta_path = target_dir / f"{digest}.json"
@@ -564,6 +694,25 @@ def synthesize_chapter(
                 pending_by_digest[digest] = tts_text
             beat_plan.append((beat, display_text, digest, None, []))
 
+    def _persist_cached_beat(
+        digest: str,
+        payload: tuple[bytes, str, list[WordTiming]],
+    ) -> None:
+        audio_bytes, ext, raw_words = payload
+        audio_path = target_dir / f"{digest}{ext}"
+        meta_path = target_dir / f"{digest}.json"
+        _write_atomic(audio_path, audio_bytes)
+        meta_bytes = json.dumps(
+            {
+                "provider": prov,
+                "voice": resolved_voice,
+                "words": [w.model_dump() for w in raw_words],
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        _write_atomic(meta_path, meta_bytes)
+        cached_by_digest[digest] = (audio_path, raw_words)
+
     # Pass 2: synthesize unique uncached digests with bounded concurrency for network providers.
     if pending_by_digest:
         pending_items = list(pending_by_digest.items())
@@ -572,9 +721,16 @@ def synthesize_chapter(
         if prov == "edge":
             if len(pending_items) == 1:
                 d0, t0 = pending_items[0]
-                fetched[d0] = _synthesize_edge(t0, resolved_voice)
+                res0 = _synthesize_edge(t0, resolved_voice)
+                fetched[d0] = res0
+                _persist_cached_beat(d0, res0)
             else:
-                fetched = _synthesize_edge_batch(pending_items, resolved_voice, max_concurrency=4)
+                fetched = _synthesize_edge_batch(
+                    pending_items,
+                    resolved_voice,
+                    max_concurrency=_EDGE_BATCH_CONCURRENCY,
+                    on_item=_persist_cached_beat,
+                )
         elif prov == "elevenlabs":
             if len(pending_items) == 1:
                 d0, t0 = pending_items[0]
@@ -610,23 +766,20 @@ def synthesize_chapter(
         else:
             for d, t in pending_items:
                 if kokoro_instance is None:
-                    kokoro_instance = _load_kokoro()
-                fetched[d] = _synthesize_kokoro(t, resolved_voice, kokoro=kokoro_instance)
+                    kokoro_instance = _load_kokoro(model=cleaned_model or None)
+                res_k = _synthesize_kokoro(
+                    t,
+                    resolved_voice,
+                    kokoro=kokoro_instance,
+                    speed=float(speed),
+                    model=cleaned_model or None,
+                )
+                fetched[d] = res_k
+                _persist_cached_beat(d, res_k)
 
-        for digest, (audio_bytes, ext, raw_words) in fetched.items():
-            audio_path = target_dir / f"{digest}{ext}"
-            meta_path = target_dir / f"{digest}.json"
-            _write_atomic(audio_path, audio_bytes)
-            meta_bytes = json.dumps(
-                {
-                    "provider": prov,
-                    "voice": resolved_voice,
-                    "words": [w.model_dump() for w in raw_words],
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            _write_atomic(meta_path, meta_bytes)
-            cached_by_digest[digest] = (audio_path, raw_words)
+        for digest, payload in fetched.items():
+            if digest not in cached_by_digest:
+                _persist_cached_beat(digest, payload)
 
     # Pass 3: decode (cached per digest within chapter) and assemble in original beat order.
     decoded_by_digest: dict[str, tuple[np.ndarray, float, float]] = {}

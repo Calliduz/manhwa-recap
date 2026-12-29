@@ -443,3 +443,49 @@ def test_gl_cas_sharpening_enhances_edge_without_flat_hallucination():
     grad_on = float(np.abs(np.diff(out_on[320, 150:210, 0].astype(np.float32))).max())
     grad_off = float(np.abs(np.diff(out_off[320, 150:210, 0].astype(np.float32))).max())
     assert grad_on >= grad_off
+
+
+def test_try_init_moderngl_falls_back_to_egl(monkeypatch):
+    import sys
+    import types
+
+    attempts: list[dict] = []
+
+    class _FakeCtx:
+        pass
+
+    fake_ctx = _FakeCtx()
+
+    def fake_create_standalone_context(**kwargs):
+        attempts.append(dict(kwargs))
+        if kwargs.get("backend") != "egl":
+            raise RuntimeError("No X11 display")
+        return fake_ctx
+
+    fake_moderngl = types.ModuleType("moderngl")
+    fake_moderngl.create_standalone_context = fake_create_standalone_context  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "moderngl", fake_moderngl)
+
+    ctx = _try_init_moderngl(360, 640)
+    assert ctx is fake_ctx
+    assert attempts[0] == {"require": 330}
+    assert attempts[1] == {}
+    assert attempts[2] == {"require": 330, "backend": "egl"}
+
+
+def test_gl_renderer_return_rgba_matches_rgb_and_allocates_fresh_buffers():
+    ctx = _try_init_moderngl(180, 320)
+    if ctx is None:
+        pytest.skip("No headless OpenGL context available in this environment")
+    ctx.release()
+
+    panel = np.full((320, 180, 3), (45, 135, 220), dtype=np.uint8)
+    with create_renderer(180, 320, mode="recap", backend="gl") as r_gl:
+        out_rgb = r_gl.render_panel_frame(panel, framing="tall_pan", u=0.25, return_rgba=False)
+        out_rgba_1 = r_gl.render_panel_frame(panel, framing="tall_pan", u=0.25, return_rgba=True)
+        out_rgba_2 = r_gl.render_panel_frame(panel, framing="tall_pan", u=0.75, return_rgba=True)
+        assert out_rgb.shape == (320, 180, 3) and out_rgb.dtype == np.uint8
+        assert out_rgba_1.shape == (320, 180, 4) and out_rgba_1.dtype == np.uint8
+        assert np.array_equal(out_rgba_1[:, :, :3], out_rgb)
+        assert out_rgba_1 is not out_rgba_2
+        assert out_rgba_1.flags.c_contiguous is True

@@ -66,3 +66,12 @@ Outputs generated under `dist/`:
 - `dist\ManhwaRecapStudio\ManhwaRecapStudio.exe` (standalone app folder)
 - `dist\ManhwaRecapStudio-0.1.0-win64-portable.zip` (zero-install archive)
 - `dist\ManhwaRecapStudio-Setup-0.1.0-win64.exe` (per-user Windows installer)
+
+## Google Colab (T4 GPU)
+
+For very large batches (50+ chapters) or faster **Cinematic 2.5D** renders, you can run the exact same codebase on a Google Colab **T4 GPU** using [colab_render.ipynb](colab_render.ipynb).
+
+- Your local Windows app, CLI, and `launch_app.bat` remain completely unchanged.
+- Hardware backends are auto-detected at runtime: headless Linux `EGL` OpenGL fallback, `h264_nvenc` → `h264_qsv` → `libx264` encoder probing, and `CUDAExecutionProvider` (Colab) vs INT8 CPU (local) for Kokoro TTS.
+- Point `WORK_DIR` in the notebook at a Google Drive folder with `RESUME = True` so session disconnects keep all completed chapters.
+- Optionally set `CUSTOM_FONT_PATH` to a `.ttf` font (e.g., `Montserrat-ExtraBold.ttf`) since Linux Colab does not ship Windows system fonts.

@@ -18,10 +18,12 @@ CACHE_DIR: Path = APP_HOME / "cache"
 SFX_DIR: Path = APP_HOME / "sfx"
 FONTS_DIR: Path = APP_HOME / "fonts"
 PROFILES_PATH: Path = APP_HOME / "profiles.json"
+JOBS_PATH: Path = APP_HOME / "jobs.json"
 DEFAULT_OUTPUT_DIR: Path = Path.home() / "Videos" / "Manhwa Recap Studio"
 
 ENV_PATH_VAR = "MANHWA_RECAP_ENV_PATH"
 PROFILES_PATH_VAR = "MANHWA_RECAP_PROFILES_PATH"
+JOBS_PATH_VAR = "MANHWA_RECAP_JOBS_PATH"
 OUTPUT_DIR_VAR = "MANHWA_RECAP_OUTPUT_DIR"
 
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")

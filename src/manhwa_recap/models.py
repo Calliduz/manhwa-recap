@@ -182,7 +182,7 @@ class RenderConfig(BaseModel):
     chapter_start: int | None = None
     chapter_end: int | None = None
     whisper_model: str = "base.en"
-    encoder: Literal["auto", "qsv", "x264"] = "auto"
+    encoder: Literal["auto", "nvenc", "qsv", "x264"] = "auto"
     renderer: Literal["auto", "gl", "cpu"] = "auto"
     device: Literal["auto", "cuda", "directml", "cpu"] = "auto"
     captions: bool = True

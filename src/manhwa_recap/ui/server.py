@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
 import json
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import queue
@@ -29,6 +30,8 @@ from pydantic import BaseModel, Field
 
 from manhwa_recap.config import (
     CACHE_DIR,
+    JOBS_PATH,
+    JOBS_PATH_VAR,
     default_output_dir,
     delete_series_profile,
     load_env_keys,
@@ -44,6 +47,7 @@ from manhwa_recap.director import (
     chunk_readable_script,
     export_combined_director_prompt,
     export_director_prompt,
+    strip_tone_tags,
 )
 from manhwa_recap.models import BeatSheet, RenderConfig
 from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent, run_pipeline
@@ -88,6 +92,12 @@ _STATIC_INDEX: Path = _STATIC_DIR / "index.html"
 _STATIC_CSS: Path = _STATIC_DIR / "studio.css"
 _STATIC_JS: Path = _STATIC_DIR / "studio.js"
 _KEEPALIVE_INTERVAL_S = 15.0
+_JOB_PERSIST_INTERVAL_S = 2.0
+_MAX_PERSISTED_JOBS = 100
+_PERSIST_IMMEDIATE_STAGES: frozenset[str] = frozenset(
+    {"queued", "starting", "resume", "slice", "direct", "audio", "align", "mux", "done", "cancelled", "error"}
+)
+logger = logging.getLogger(__name__)
 
 
 class RenderRequest(BaseModel):
@@ -116,7 +126,7 @@ class RenderRequest(BaseModel):
     chapter_start: int | None = Field(default=None, ge=1)
     chapter_end: int | None = Field(default=None, ge=1)
     whisper_model: str = "base.en"
-    encoder: Literal["auto", "qsv", "x264"] = "auto"
+    encoder: Literal["auto", "nvenc", "qsv", "x264"] = "auto"
     renderer: Literal["auto", "gl", "cpu"] = "auto"
     device: Literal["auto", "cuda", "directml", "cpu"] = "auto"
     captions: bool = True
@@ -142,7 +152,7 @@ class SeriesProfileRequest(BaseModel):
     tts_model: str | None = None
     mode: Literal["recap", "cinematic"] = "recap"
     fast: bool = False
-    encoder: Literal["auto", "qsv", "x264"] = "auto"
+    encoder: Literal["auto", "nvenc", "qsv", "x264"] = "auto"
     caption_style: Literal["outline", "pill"] = "outline"
     captions: bool = True
     karaoke: bool = True
@@ -241,6 +251,9 @@ class RenderJob:
     current: int = 0
     total: int = 0
     chapter_id: str = ""
+    chapter_index: int = 0
+    chapter_total: int = 0
+    progress: float | None = None
     elapsed_s: float = 0.0
     eta_s: float | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -265,6 +278,12 @@ class RenderJob:
                 self.total = int(payload["total"])
             if "chapter_id" in payload:
                 self.chapter_id = str(payload["chapter_id"])
+            if "chapter_index" in payload and payload["chapter_index"] is not None:
+                self.chapter_index = int(payload["chapter_index"])
+            if "chapter_total" in payload and payload["chapter_total"] is not None:
+                self.chapter_total = int(payload["chapter_total"])
+            if "progress" in payload:
+                self.progress = payload["progress"]
             if "elapsed_s" in payload:
                 self.elapsed_s = float(payload["elapsed_s"])
             if "eta_s" in payload:
@@ -300,6 +319,9 @@ class RenderJob:
                 "current": self.current,
                 "total": self.total,
                 "chapter_id": self.chapter_id,
+                "chapter_index": self.chapter_index,
+                "chapter_total": self.chapter_total,
+                "progress": self.progress,
                 "elapsed_s": round(self.elapsed_s, 2),
                 "eta_s": self.eta_s,
                 "output_path": str(self.output_path) if self.output_path else None,
@@ -314,6 +336,156 @@ class RenderJob:
                 "created_at": self.created_at,
                 "finished_at": self.finished_at,
             }
+
+    def to_persisted(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "job_id": self.job_id,
+                "label": self.label,
+                "source": self.source,
+                "mode": self.mode,
+                "fast": self.fast,
+                "chapter_start": self.chapter_start,
+                "chapter_end": self.chapter_end,
+                "status": self.status,
+                "stage": self.stage,
+                "message": self.message,
+                "current": self.current,
+                "total": self.total,
+                "chapter_id": self.chapter_id,
+                "chapter_index": self.chapter_index,
+                "chapter_total": self.chapter_total,
+                "progress": self.progress,
+                "elapsed_s": round(self.elapsed_s, 2),
+                "eta_s": self.eta_s,
+                "output_path": str(self.output_path) if self.output_path else None,
+                "error": self.error,
+                "created_at": self.created_at,
+                "finished_at": self.finished_at,
+                "done": self.done,
+                "request_config": (
+                    self.request_config.model_dump(mode="json")
+                    if self.request_config is not None
+                    else None
+                ),
+            }
+
+    @classmethod
+    def from_persisted(cls, data: dict[str, Any]) -> RenderJob | None:
+        job_id = str(data.get("job_id") or "").strip()
+        if not job_id:
+            return None
+        raw_cfg = data.get("request_config")
+        req_cfg: RenderConfig | None = None
+        if isinstance(raw_cfg, dict):
+            try:
+                req_cfg = RenderConfig.model_validate(raw_cfg)
+            except Exception:
+                req_cfg = None
+        raw_out = data.get("output_path")
+        out_path = Path(str(raw_out)).resolve() if raw_out else None
+        status = str(data.get("status") or "cancelled")
+        stage = str(data.get("stage") or status)
+        message = str(data.get("message") or "")
+        done = bool(data.get("done", False))
+        eta_s = data.get("eta_s")
+        ch_idx = int(data.get("chapter_index") or 0)
+        ch_total = int(data.get("chapter_total") or 0)
+        finished_at = data.get("finished_at")
+
+        if not done or status in {"running", "queued"}:
+            done = True
+            status = "cancelled"
+            stage = "interrupted"
+            eta_s = None
+            if finished_at is None:
+                finished_at = time.time()
+            if ch_idx > 0 and ch_total > 0:
+                message = f"Interrupted at {ch_idx}/{ch_total} when app closed — click Retry to resume."
+            else:
+                message = "Interrupted when app closed — click Retry to resume."
+
+        job = cls(
+            job_id=job_id,
+            label=str(data.get("label") or ""),
+            source=str(data.get("source") or ""),
+            mode=str(data.get("mode") or "recap"),
+            fast=bool(data.get("fast", False)),
+            chapter_start=data.get("chapter_start"),
+            chapter_end=data.get("chapter_end"),
+            status=status,
+            stage=stage,
+            message=message,
+            current=int(data.get("current") or 0),
+            total=int(data.get("total") or 0),
+            chapter_id=str(data.get("chapter_id") or ""),
+            chapter_index=ch_idx,
+            chapter_total=ch_total,
+            progress=data.get("progress"),
+            elapsed_s=float(data.get("elapsed_s") or 0.0),
+            eta_s=eta_s,
+            output_path=out_path,
+            error=data.get("error"),
+            created_at=float(data.get("created_at") or time.time()),
+            finished_at=float(finished_at) if finished_at is not None else None,
+            done=done,
+            request_config=req_cfg,
+        )
+        job.events.append(
+            {
+                "stage": job.stage,
+                "message": job.message,
+                "current": job.current,
+                "total": job.total,
+                "chapter_id": job.chapter_id,
+                "chapter_index": job.chapter_index,
+                "chapter_total": job.chapter_total,
+                "progress": job.progress,
+                "elapsed_s": round(job.elapsed_s, 2),
+                "eta_s": job.eta_s,
+                "status": job.status,
+                "output_path": str(job.output_path) if job.output_path else None,
+                "error": job.error,
+            }
+        )
+        return job
+
+
+def _resolve_jobs_path() -> Path:
+    override = os.environ.get(JOBS_PATH_VAR, "").strip()
+    return Path(override).expanduser() if override else JOBS_PATH
+
+
+def _load_persisted_jobs(path: Path) -> list[RenderJob]:
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    items = raw.get("jobs") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    loaded: list[RenderJob] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        job = RenderJob.from_persisted(item)
+        if job is not None:
+            loaded.append(job)
+    return loaded[-_MAX_PERSISTED_JOBS:]
+
+
+def _write_persisted_jobs(path: Path, payloads: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    content = json.dumps(
+        {"version": 1, "jobs": payloads[-_MAX_PERSISTED_JOBS:]},
+        indent=2,
+        ensure_ascii=False,
+    )
+    tmp.write_text(content + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _default_job_label(
@@ -664,6 +836,12 @@ def _open_directory(folder: Path) -> None:
 def _compute_eta_s(event: ProgressEvent, elapsed_s: float) -> float | None:
     if event.eta_s is not None:
         return round(max(0.0, float(event.eta_s)), 1)
+    if event.progress is not None:
+        if event.progress >= 1.0:
+            return 0.0
+        if event.progress >= 0.04 and elapsed_s >= 2.0:
+            return round(elapsed_s * (1.0 - event.progress) / event.progress, 1)
+        return None
     if event.total > 0 and event.current >= event.total:
         return 0.0
     if event.total > 0 and event.current > 0 and elapsed_s > 0.0:
@@ -686,6 +864,9 @@ def _event_to_payload(
         "current": int(event.current),
         "total": int(event.total),
         "chapter_id": event.chapter_id,
+        "chapter_index": int(event.chapter_index),
+        "chapter_total": int(event.chapter_total),
+        "progress": event.progress,
         "elapsed_s": elapsed,
         "eta_s": _compute_eta_s(event, elapsed),
         "status": status,
@@ -697,11 +878,33 @@ def _event_to_payload(
 def create_app() -> FastAPI:
     """Create and configure the local Manhwa Recap Studio FastAPI application."""
     app = FastAPI(title="Manhwa Recap Studio", version="0.1.0")
+    jobs_path = _resolve_jobs_path()
     jobs: dict[str, RenderJob] = {}
     job_order: list[str] = []
     job_queue: queue.Queue[tuple[RenderJob, RenderConfig]] = queue.Queue()
     jobs_lock = threading.Lock()
+    persist_lock = threading.Lock()
+    last_persist_t = [0.0]
     worker_state: dict[str, threading.Thread | None] = {"thread": None}
+
+    for persisted_job in _load_persisted_jobs(jobs_path):
+        if persisted_job.job_id not in jobs:
+            jobs[persisted_job.job_id] = persisted_job
+            job_order.append(persisted_job.job_id)
+
+    def _persist_jobs(*, force: bool = False) -> None:
+        now = time.monotonic()
+        with persist_lock:
+            if not force and (now - last_persist_t[0]) < _JOB_PERSIST_INTERVAL_S:
+                return
+            with jobs_lock:
+                ordered = [jobs[jid] for jid in job_order if jid in jobs]
+            payloads = [j.to_persisted() for j in ordered[-_MAX_PERSISTED_JOBS:]]
+            try:
+                _write_persisted_jobs(jobs_path, payloads)
+                last_persist_t[0] = now
+            except OSError as exc:
+                logger.warning("Failed to persist job history to %s: %s", jobs_path, exc)
 
     def _get_job(job_id: str) -> RenderJob:
         with jobs_lock:
@@ -749,12 +952,14 @@ def create_app() -> FastAPI:
                 "error": None,
             }
         )
+        _persist_jobs(force=True)
 
         def _on_progress(event: ProgressEvent) -> None:
             elapsed = time.monotonic() - job.started_at
             job.push_event(
                 _event_to_payload(event, status="running", elapsed_fallback=elapsed)
             )
+            _persist_jobs(force=event.stage in _PERSIST_IMMEDIATE_STAGES)
 
         try:
             out_path = run_pipeline(
@@ -773,6 +978,9 @@ def create_app() -> FastAPI:
                     "current": 1,
                     "total": 1,
                     "chapter_id": "",
+                    "chapter_index": 0,
+                    "chapter_total": 0,
+                    "progress": 1.0,
                     "elapsed_s": elapsed,
                     "eta_s": 0.0,
                     "status": "done",
@@ -781,6 +989,7 @@ def create_app() -> FastAPI:
                 },
                 terminal=True,
             )
+            _persist_jobs(force=True)
         except PipelineCancelledError as exc:
             elapsed = round(time.monotonic() - job.started_at, 2)
             job.push_event(
@@ -790,6 +999,9 @@ def create_app() -> FastAPI:
                     "current": 0,
                     "total": 0,
                     "chapter_id": "",
+                    "chapter_index": 0,
+                    "chapter_total": 0,
+                    "progress": None,
                     "elapsed_s": elapsed,
                     "eta_s": None,
                     "status": "cancelled",
@@ -798,6 +1010,7 @@ def create_app() -> FastAPI:
                 },
                 terminal=True,
             )
+            _persist_jobs(force=True)
         except Exception as exc:
             elapsed = round(time.monotonic() - job.started_at, 2)
             err_msg = str(exc) or type(exc).__name__
@@ -808,6 +1021,9 @@ def create_app() -> FastAPI:
                     "current": 0,
                     "total": 0,
                     "chapter_id": "",
+                    "chapter_index": 0,
+                    "chapter_total": 0,
+                    "progress": None,
                     "elapsed_s": elapsed,
                     "eta_s": None,
                     "status": "error",
@@ -816,6 +1032,7 @@ def create_app() -> FastAPI:
                 },
                 terminal=True,
             )
+            _persist_jobs(force=True)
 
     def _queue_worker() -> None:
         while True:
@@ -994,6 +1211,7 @@ def create_app() -> FastAPI:
             )
             _ensure_worker_locked()
             job_queue.put((job, cfg))
+        _persist_jobs(force=True)
         return job, queued_pos
 
     def _enqueue_single(
@@ -1447,6 +1665,8 @@ def create_app() -> FastAPI:
             "readable_script": readable_script,
             "vo_chunks": vo_chunks,
             "ai_studio_style_prompt": AI_STUDIO_VOICE_STYLE_PROMPT,
+            "has_hook": bool(sheets and sheets[0].beats and sheets[0].beats[0].is_hook),
+            "hook_preview": strip_tone_tags(sheets[0].beats[0].text) if (sheets and sheets[0].beats) else "",
         }
 
     @app.post("/api/join-audio")
@@ -1537,6 +1757,8 @@ def create_app() -> FastAPI:
             "readable_script": readable_script,
             "vo_chunks": vo_chunks,
             "ai_studio_style_prompt": AI_STUDIO_VOICE_STYLE_PROMPT,
+            "has_hook": bool(sheets and sheets[0].beats and sheets[0].beats[0].is_hook),
+            "hook_preview": strip_tone_tags(sheets[0].beats[0].text) if (sheets and sheets[0].beats) else "",
         }
 
     @app.post("/api/render", status_code=202)
@@ -1751,6 +1973,7 @@ def create_app() -> FastAPI:
                 else:
                     keep_ids.append(jid)
             job_order[:] = keep_ids
+        _persist_jobs(force=True)
         return {"removed": removed}
 
     @app.delete("/api/jobs/{job_id}")
@@ -1787,6 +2010,7 @@ def create_app() -> FastAPI:
             jobs.pop(job_id, None)
             if job_id in job_order:
                 job_order.remove(job_id)
+        _persist_jobs(force=True)
         return {"removed": job_id}
 
     @app.get("/api/jobs/{job_id}/events")
@@ -1849,6 +2073,7 @@ def create_app() -> FastAPI:
                 },
                 terminal=True,
             )
+            _persist_jobs(force=True)
             return {"job_id": job_id, "status": "cancelled"}
         return {"job_id": job_id, "status": "cancelling"}
 
@@ -1927,6 +2152,7 @@ def create_app() -> FastAPI:
                 if job.done:
                     with job.lock:
                         job.request_config = None
+        _persist_jobs(force=True)
 
         remaining_entries, remaining_preserved = _scan_cache_entries()
         return {

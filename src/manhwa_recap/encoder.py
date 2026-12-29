@@ -7,15 +7,54 @@ import io
 import logging
 import os
 from pathlib import Path
+import queue
+import threading
+from typing import Any
 
 import av
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# Cached per identity of _try_qsv_one_frame so production probes once per process
+# Cached per identity of probe function so production probes once per process
 # while monkeypatched tests always observe the active probe function.
+_NVENC_PROBE_CACHE: tuple[object, bool] | None = None
 _QSV_PROBE_CACHE: tuple[object, bool] | None = None
+
+
+def _try_nvenc_one_frame() -> bool:
+    """Attempt a tiny 1-frame in-memory h264_nvenc encode to verify NVIDIA GPU support."""
+    if "h264_nvenc" not in av.codecs_available:
+        return False
+
+    buf = io.BytesIO()
+    frame_rgb = np.zeros((128, 128, 3), dtype=np.uint8)
+    for pix_fmt in ("nv12", "yuv420p"):
+        for opts in ({"preset": "p4", "rc": "vbr", "cq": "23"}, {"preset": "fast"}):
+            buf.seek(0)
+            buf.truncate(0)
+            try:
+                with av.open(buf, mode="w", format="mp4") as container:
+                    stream = container.add_stream("h264_nvenc", rate=24)
+                    stream.width = 128
+                    stream.height = 128
+                    stream.pix_fmt = pix_fmt
+                    stream.time_base = Fraction(1, 24)
+                    stream.options = dict(opts)
+                    vf = av.VideoFrame.from_ndarray(frame_rgb, format="rgb24")
+                    vf.pts = 0
+                    vf.time_base = Fraction(1, 24)
+                    for pkt in stream.encode(vf):
+                        container.mux(pkt)
+                    for pkt in stream.encode(None):
+                        container.mux(pkt)
+                if buf.tell() > 0:
+                    return True
+            except Exception as exc:
+                logger.debug(
+                    "h264_nvenc probe failed with pix_fmt=%s opts=%s: %s", pix_fmt, opts, exc
+                )
+    return False
 
 
 def _try_qsv_one_frame() -> bool:
@@ -50,32 +89,63 @@ def _try_qsv_one_frame() -> bool:
     return False
 
 
-def probe_h264_encoder(preferred: str = "auto") -> str:
-    """Return ``'h264_qsv'`` when supported and requested, else ``'libx264'``."""
-    global _QSV_PROBE_CACHE
+def _cached_nvenc_ok() -> bool:
+    global _NVENC_PROBE_CACHE
+    probe_fn = _try_nvenc_one_frame
+    if _NVENC_PROBE_CACHE is not None and _NVENC_PROBE_CACHE[0] is probe_fn:
+        return _NVENC_PROBE_CACHE[1]
+    try:
+        nvenc_ok = bool(probe_fn())
+    except Exception as exc:
+        logger.debug("h264_nvenc probe raised unexpectedly: %s", exc)
+        nvenc_ok = False
+    _NVENC_PROBE_CACHE = (probe_fn, nvenc_ok)
+    return nvenc_ok
 
+
+def _cached_qsv_ok() -> bool:
+    global _QSV_PROBE_CACHE
+    probe_fn = _try_qsv_one_frame
+    if _QSV_PROBE_CACHE is not None and _QSV_PROBE_CACHE[0] is probe_fn:
+        return _QSV_PROBE_CACHE[1]
+    try:
+        qsv_ok = bool(probe_fn())
+    except Exception as exc:
+        logger.debug("h264_qsv probe raised unexpectedly: %s", exc)
+        qsv_ok = False
+    _QSV_PROBE_CACHE = (probe_fn, qsv_ok)
+    return qsv_ok
+
+
+def probe_h264_encoder(preferred: str = "auto") -> str:
+    """Return ``'h264_nvenc'`` / ``'h264_qsv'`` when supported and requested, else ``'libx264'``."""
     pref = (preferred or "auto").strip().lower()
     if pref in ("x264", "libx264"):
         return "libx264"
-    if pref not in ("auto", "qsv", "h264_qsv"):
+    if pref not in ("auto", "nvenc", "h264_nvenc", "qsv", "h264_qsv"):
         raise ValueError(f"Unsupported encoder preference: {preferred!r}")
 
-    probe_fn = _try_qsv_one_frame
-    if _QSV_PROBE_CACHE is not None and _QSV_PROBE_CACHE[0] is probe_fn:
-        qsv_ok = _QSV_PROBE_CACHE[1]
-    else:
-        try:
-            qsv_ok = bool(probe_fn())
-        except Exception as exc:
-            logger.debug("h264_qsv probe raised unexpectedly: %s", exc)
-            qsv_ok = False
-        _QSV_PROBE_CACHE = (probe_fn, qsv_ok)
+    if pref in ("nvenc", "h264_nvenc"):
+        if _cached_nvenc_ok():
+            return "h264_nvenc"
+        logger.warning("NVIDIA h264_nvenc unavailable; falling back to libx264.")
+        return "libx264"
 
-    if qsv_ok:
-        return "h264_qsv"
     if pref in ("qsv", "h264_qsv"):
+        if _cached_qsv_ok():
+            return "h264_qsv"
         logger.warning("Intel QuickSync h264_qsv unavailable; falling back to libx264.")
+        return "libx264"
+
+    # auto: prefer NVIDIA NVENC (Colab/dGPU) -> Intel QSV (iGPU) -> libx264 CPU
+    if _cached_nvenc_ok():
+        return "h264_nvenc"
+    if _cached_qsv_ok():
+        return "h264_qsv"
     return "libx264"
+
+
+_ABORT_SENTINEL = object()
 
 
 class StreamingVideoWriter:
@@ -89,6 +159,9 @@ class StreamingVideoWriter:
         fps: int = 24,
         codec: str = "libx264",
         fast: bool = False,
+        *,
+        async_encode: bool = True,
+        queue_size: int = 6,
     ) -> None:
         if width <= 0 or height <= 0:
             raise ValueError(f"Video dimensions must be positive, got ({width}, {height})")
@@ -105,24 +178,57 @@ class StreamingVideoWriter:
         self.fps = int(fps)
         self.codec = codec
         self.fast = bool(fast)
+        self._async_encode = bool(async_encode)
         self._frame_index = 0
         self._closed = False
         self._aborted = False
         self._time_base = Fraction(1, self.fps)
+        self._container: Any = None
+        self._stream: Any = None
+        self._queue: queue.Queue[Any] | None = None
+        self._worker: threading.Thread | None = None
+        self._ready_event: threading.Event | None = None
+        self._init_exc: BaseException | None = None
+        self._worker_exc: BaseException | None = None
 
         if self._tmp_path.exists():
             self._tmp_path.unlink(missing_ok=True)
 
-        self._container = av.open(str(self._tmp_path), mode="w", format="mp4")
+        if self._async_encode:
+            self._queue = queue.Queue(maxsize=max(1, int(queue_size)))
+            self._ready_event = threading.Event()
+            self._worker = threading.Thread(
+                target=self._worker_loop,
+                name="video-encoder",
+                daemon=True,
+            )
+            self._worker.start()
+            self._ready_event.wait()
+            if self._init_exc is not None:
+                self._worker.join(timeout=5.0)
+                raise self._init_exc
+        else:
+            self._open_container()
+
+    def _open_container(self) -> tuple[Any, Any]:
+        container = av.open(str(self._tmp_path), mode="w", format="mp4")
         try:
-            stream = self._container.add_stream(self.codec, rate=self.fps)
+            stream = container.add_stream(self.codec, rate=self.fps)
             stream.width = self.width
             stream.height = self.height
             stream.time_base = self._time_base
-            if self.codec == "h264_qsv":
+            if self.codec == "h264_nvenc":
                 stream.pix_fmt = "nv12"
                 stream.options = {
-                    "preset": "veryfast" if self.fast else "medium",
+                    "preset": "p2" if self.fast else "p4",
+                    "rc": "vbr",
+                    "cq": "23" if self.fast else "19",
+                    "b": "0",
+                }
+            elif self.codec == "h264_qsv":
+                stream.pix_fmt = "nv12"
+                stream.options = {
+                    "preset": "veryfast" if self.fast else "fast",
                     "global_quality": "23" if self.fast else "19",
                     "look_ahead": "0",
                 }
@@ -132,13 +238,58 @@ class StreamingVideoWriter:
                     "preset": "veryfast" if self.fast else "medium",
                     "crf": "22" if self.fast else "18",
                 }
+            self._container = container
             self._stream = stream
+            return container, stream
         except Exception:
             try:
-                self._container.close()
+                container.close()
             finally:
                 self._tmp_path.unlink(missing_ok=True)
             raise
+
+    def _worker_loop(self) -> None:
+        assert self._queue is not None
+        assert self._ready_event is not None
+        try:
+            container, stream = self._open_container()
+        except BaseException as exc:
+            self._init_exc = exc
+            self._worker_exc = exc
+            self._ready_event.set()
+            return
+        self._ready_event.set()
+
+        frame_idx = 0
+        aborted = False
+        try:
+            while True:
+                item = self._queue.get()
+                if item is _ABORT_SENTINEL:
+                    aborted = True
+                    break
+                if item is None:
+                    break
+                fmt = "rgba" if item.shape[2] == 4 else "rgb24"
+                vf = av.VideoFrame.from_ndarray(item, format=fmt)
+                vf.pts = frame_idx
+                vf.time_base = self._time_base
+                for pkt in stream.encode(vf):
+                    container.mux(pkt)
+                frame_idx += 1
+            if not aborted:
+                for pkt in stream.encode(None):
+                    container.mux(pkt)
+        except BaseException as exc:
+            self._worker_exc = exc
+            aborted = True
+        finally:
+            try:
+                container.close()
+            except Exception:
+                pass
+            if aborted:
+                self._tmp_path.unlink(missing_ok=True)
 
     @property
     def frame_count(self) -> int:
@@ -146,19 +297,34 @@ class StreamingVideoWriter:
         return self._frame_index
 
     def write_frame(self, frame_rgb: np.ndarray) -> None:
-        """Encode and mux a single RGB24 ``(height, width, 3)`` uint8 frame."""
+        """Encode and mux a single RGB24 ``(height, width, 3)`` or RGBA ``(height, width, 4)`` uint8 frame."""
         if self._closed or self._aborted:
             raise RuntimeError("StreamingVideoWriter is already closed")
         arr = np.asarray(frame_rgb)
-        if arr.shape != (self.height, self.width, 3):
+        if arr.ndim != 3 or arr.shape[:2] != (self.height, self.width) or arr.shape[2] not in (3, 4):
             raise ValueError(
-                f"Expected frame shape {(self.height, self.width, 3)}, got {arr.shape}"
+                f"Expected frame shape {(self.height, self.width, 3)} or {(self.height, self.width, 4)}, got {arr.shape}"
             )
         if arr.dtype != np.uint8:
             arr = np.clip(arr, 0, 255).astype(np.uint8)
         arr = np.ascontiguousarray(arr)
 
-        vf = av.VideoFrame.from_ndarray(arr, format="rgb24")
+        if self._async_encode:
+            assert self._queue is not None
+            while True:
+                if self._worker_exc is not None:
+                    raise self._worker_exc
+                try:
+                    self._queue.put(arr, timeout=0.5)
+                    break
+                except queue.Full:
+                    if self._worker is not None and not self._worker.is_alive():
+                        raise self._worker_exc or RuntimeError("Encoder worker stopped unexpectedly.")
+            self._frame_index += 1
+            return
+
+        fmt = "rgba" if arr.shape[2] == 4 else "rgb24"
+        vf = av.VideoFrame.from_ndarray(arr, format=fmt)
         vf.pts = self._frame_index
         vf.time_base = self._time_base
         for pkt in self._stream.encode(vf):
@@ -170,6 +336,25 @@ class StreamingVideoWriter:
         if self._closed or self._aborted:
             return self.path
         self._closed = True
+        if self._async_encode:
+            assert self._queue is not None
+            while True:
+                if self._worker_exc is not None:
+                    break
+                try:
+                    self._queue.put(None, timeout=0.5)
+                    break
+                except queue.Full:
+                    if self._worker is not None and not self._worker.is_alive():
+                        break
+            if self._worker is not None:
+                self._worker.join()
+            if self._worker_exc is not None:
+                self._tmp_path.unlink(missing_ok=True)
+                raise self._worker_exc
+            os.replace(self._tmp_path, self.path)
+            return self.path
+
         try:
             for pkt in self._stream.encode(None):
                 self._container.mux(pkt)
@@ -183,6 +368,22 @@ class StreamingVideoWriter:
         if self._closed or self._aborted:
             return
         self._aborted = True
+        if self._async_encode:
+            assert self._queue is not None
+            while True:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                self._queue.put(_ABORT_SENTINEL, timeout=1.0)
+            except queue.Full:
+                pass
+            if self._worker is not None:
+                self._worker.join(timeout=10.0)
+            self._tmp_path.unlink(missing_ok=True)
+            return
+
         try:
             self._container.close()
         except Exception:

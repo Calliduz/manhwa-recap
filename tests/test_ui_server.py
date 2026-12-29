@@ -15,6 +15,11 @@ from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent
 from manhwa_recap.ui.server import create_app, launch_ui
 
 
+@pytest.fixture(autouse=True)
+def _isolate_jobs_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("MANHWA_RECAP_JOBS_PATH", str(tmp_path / "jobs.json"))
+
+
 def test_ui_index_and_sources_endpoints():
     client = TestClient(create_app())
     r = client.get("/")
@@ -1150,7 +1155,7 @@ def test_desktop_polish_endpoints_and_default_outputs(tmp_path, monkeypatch):
     assert seen_cfgs[2].voice_speed == pytest.approx(1.15)
     assert seen_cfgs[2].max_panel_s == pytest.approx(2.5)
 
-    # /api/save-script exposes ai_studio_style_prompt
+    # /api/save-script exposes ai_studio_style_prompt and hook metadata
     ss = client.post(
         "/api/save-script",
         json={
@@ -1158,13 +1163,23 @@ def test_desktop_polish_endpoints_and_default_outputs(tmp_path, monkeypatch):
                 {
                     "series_title": "Demo",
                     "chapter_id": "ch01",
-                    "beats": [{"id": "b01", "panels": ["001_01"], "text": "Strike!", "mood": "action"}],
+                    "beats": [{"id": "b01", "panels": ["001_01"], "text": "[intense] Strike!", "mood": "action", "is_hook": True}],
                 }
             )
         },
     )
     assert ss.status_code == 200
-    assert "1.15x" in ss.json().get("ai_studio_style_prompt", "")
+    ss_body = ss.json()
+    assert "1.15x" in ss_body.get("ai_studio_style_prompt", "")
+    assert ss_body.get("has_hook") is True
+    assert ss_body.get("hook_preview") == "Strike!"
+
+    # _compute_eta_s prefers overall progress and returns None before warmup
+    from manhwa_recap.ui.server import _compute_eta_s
+
+    assert _compute_eta_s(ProgressEvent(stage="render", message="x", current=1, total=2, progress=0.01), 1.0) is None
+    assert _compute_eta_s(ProgressEvent(stage="render", message="x", current=1, total=2, progress=0.44), 100.0) == pytest.approx(127.3, abs=0.2)
+    assert _compute_eta_s(ProgressEvent(stage="done", message="x", current=1, total=1, progress=1.0), 50.0) == 0.0
 
     # Profile persistence accepts bgm_volume_db and voice_speed
     prof_res = client.post(
@@ -1181,6 +1196,109 @@ def test_desktop_polish_endpoints_and_default_outputs(tmp_path, monkeypatch):
     assert sd.status_code == 200
     assert sd.json()["status"] == "shutting_down"
     assert shutdown_called == [True]
+
+
+def test_jobs_persist_and_recover_interrupted_across_restart(tmp_path, monkeypatch):
+    jobs_file = tmp_path / "jobs.json"
+    monkeypatch.setenv("MANHWA_RECAP_JOBS_PATH", str(jobs_file))
+
+    out_mp4 = tmp_path / "out.mp4"
+    seen_cfgs = []
+
+    def _fake_pipeline(cfg, progress_cb=None, cancel_event=None):
+        seen_cfgs.append(cfg)
+        out_mp4.write_bytes(b"mp4")
+        return out_mp4
+
+    monkeypatch.setattr("manhwa_recap.ui.server.run_pipeline", _fake_pipeline)
+
+    client1 = TestClient(create_app())
+    r = client1.post(
+        "/api/render",
+        json={"source": str(tmp_path), "label": "Saved Done Job", "output": str(out_mp4)},
+    )
+    assert r.status_code == 202
+    done_id = r.json()["job_id"]
+    with client1.stream("GET", f"/api/jobs/{done_id}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+    assert events[-1]["status"] == "done"
+    assert jobs_file.is_file()
+
+    # Simulate an app crash/close mid-run by injecting an active job into jobs.json
+    saved = json.loads(jobs_file.read_text(encoding="utf-8"))
+    saved["jobs"].append(
+        {
+            "job_id": "crash1234567",
+            "label": "Chapter 1 + 49 more",
+            "source": str(tmp_path),
+            "mode": "recap",
+            "fast": False,
+            "status": "running",
+            "stage": "audio",
+            "message": "Preparing voiceover for Chapter 10",
+            "current": 10,
+            "total": 50,
+            "chapter_id": "010_Chapter_10",
+            "chapter_index": 10,
+            "chapter_total": 50,
+            "progress": 0.2,
+            "elapsed_s": 120.0,
+            "eta_s": 480.0,
+            "output_path": str(out_mp4),
+            "error": None,
+            "created_at": time.time(),
+            "finished_at": None,
+            "done": False,
+            "request_config": {
+                "source": str(tmp_path),
+                "output": str(out_mp4),
+                "work_dir": str(tmp_path / ".work"),
+                "tts_provider": "kokoro",
+                "tts_voice": "af_heart",
+                "voice_speed": 1.15,
+                "resume": False,
+            },
+        }
+    )
+    jobs_file.write_text(json.dumps(saved), encoding="utf-8")
+
+    # Restart app: finished job stays done; interrupted job appears as retryable cancelled
+    client2 = TestClient(create_app())
+    jobs_list = client2.get("/api/jobs").json()["jobs"]
+    by_id = {j["job_id"]: j for j in jobs_list}
+    assert by_id[done_id]["status"] == "done"
+    assert by_id[done_id]["output_path"] == str(out_mp4.resolve())
+
+    crashed = by_id["crash1234567"]
+    assert crashed["done"] is True
+    assert crashed["status"] == "cancelled"
+    assert crashed["stage"] == "interrupted"
+    assert crashed["can_retry"] is True
+    assert "10/50" in crashed["message"]
+    assert crashed["progress"] == pytest.approx(0.2)
+
+    # Clicking Retry resumes with resume=True and preserved work_dir/voice settings
+    ret = client2.post("/api/jobs/crash1234567/retry")
+    assert ret.status_code == 202
+    retry_id = ret.json()["job_id"]
+    with client2.stream("GET", f"/api/jobs/{retry_id}/events") as stream:
+        retry_events = _parse_sse_events("".join(stream.iter_text()))
+    assert retry_events[-1]["status"] == "done"
+    assert seen_cfgs[-1].resume is True
+    assert seen_cfgs[-1].work_dir == str(tmp_path / ".work")
+    assert seen_cfgs[-1].tts_provider == "kokoro"
+    assert seen_cfgs[-1].tts_voice == "af_heart"
+
+    # Deleting removes it from persisted file too
+    del_res = client2.delete("/api/jobs/crash1234567")
+    assert del_res.status_code == 200
+    after_ids = [j["job_id"] for j in json.loads(jobs_file.read_text(encoding="utf-8"))["jobs"]]
+    assert "crash1234567" not in after_ids
+
+    # Corrupt jobs.json does not break startup
+    jobs_file.write_text("{not valid json", encoding="utf-8")
+    client3 = TestClient(create_app())
+    assert client3.get("/api/jobs").json()["jobs"] == []
 
 
 

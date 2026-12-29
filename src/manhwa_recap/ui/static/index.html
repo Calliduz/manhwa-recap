@@ -133,17 +133,21 @@
             <button type="button" class="compact ghost" id="clear-finished-btn" hidden>Clear finished</button>
           </div>
 
-          <div class="progress-strip" id="active-progress-box">
+          <div class="progress-strip" id="active-progress-box" data-active="false" hidden>
+            <div class="progress-job-head">
+              <span class="active-job-title" id="prog-job-title"></span>
+              <span class="active-pct-pill" id="prog-pct">—</span>
+            </div>
             <div class="progress-top">
-              <span class="progress-stage" id="prog-stage">Idle</span>
+              <span class="stage-pill" id="prog-stage">Idle</span>
               <span class="progress-numbers" id="prog-count">—</span>
             </div>
-            <progress id="render-progress" value="0" max="100" aria-label="Active render progress"></progress>
+            <progress id="render-progress" value="0" max="1000" aria-label="Active render progress"></progress>
             <p class="progress-status" id="prog-message" role="status" aria-live="polite">
               Add chapters and script to start rendering.
             </p>
             <div class="progress-footer">
-              <span id="prog-time">0:00 · ETA —</span>
+              <span id="prog-time">0:00 · Estimating…</span>
               <button type="button" class="compact danger" id="cancel-btn" hidden>Cancel</button>
             </div>
           </div>
@@ -201,8 +205,8 @@
                 <rect x="6" y="2.5" width="12" height="19" rx="2"/>
                 <path d="M10 9.5l4.5 2.5-4.5 2.5z"/>
               </svg>
-              <strong style="font-size:13px; color:var(--text-secondary);">No rendered video yet</strong>
-              <span style="font-size:12px;">Click Preview on a completed queue job</span>
+              <strong id="monitor-empty-title" style="font-size:13px; color:var(--text-secondary);">No rendered video yet</strong>
+              <span id="monitor-empty-sub" style="font-size:12px;">Click Preview on a completed queue job</span>
             </div>
 
             <video id="preview-video" controls playsinline preload="metadata" hidden></video>
@@ -387,47 +391,54 @@
               </div>
 
               <div id="script-prompt-wrap" class="sub-block" hidden>
-                <span class="sub-title">1. Generate contact sheets &amp; prompt</span>
-                <div class="prompt-actions">
-                  <button type="button" class="btn-step-primary" id="prep-prompt-btn">Generate Prompt &amp; Contact Sheets</button>
-                  <div class="range-row" style="gap:6px;">
-                    <label class="field-label" for="chapters-per-prompt">Ch / batch</label>
-                    <input type="number" id="chapters-per-prompt" min="1" max="20" value="3" style="width:58px;">
-                  </div>
-                </div>
-                <span id="prep-prompt-status" class="inline-note">Slices chapters into readable sheets for any AI chat.</span>
+                <details id="prep-section-details" class="disclosure step-disclosure" open>
+                  <summary class="step-disclosure-summary">
+                    <span>1. Generate contact sheets &amp; prompt</span>
+                    <span id="prep-section-badge" class="inline-note"></span>
+                  </summary>
+                  <div class="step-disclosure-body">
+                    <div class="prompt-actions">
+                      <button type="button" class="btn-step-primary" id="prep-prompt-btn">Generate Prompt &amp; Contact Sheets</button>
+                      <div class="range-row" style="gap:6px;">
+                        <label class="field-label" for="chapters-per-prompt">Ch / batch</label>
+                        <input type="number" id="chapters-per-prompt" min="1" max="20" value="3" style="width:58px;">
+                      </div>
+                    </div>
+                    <span id="prep-prompt-status" class="inline-note">Slices chapters into readable sheets for any AI chat.</span>
 
-                <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
-                  <select id="prep-chapter-select" aria-label="Prepared prompt batch or chapter" hidden></select>
-                  <div class="prompt-actions">
-                    <span class="copy-wrap">
-                      <button type="button" class="compact copy-button" data-copy-target="prep-prompt-text" aria-label="Copy director prompt">
-                        <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <rect x="9" y="9" width="11" height="11" rx="2"/>
-                          <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
-                        </svg>
-                        <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="M5 12.5l4.5 4.5L19 7.5"/>
-                        </svg>
-                        <span>Copy Prompt</span>
-                      </button>
-                      <span class="copy-tip" role="status"></span>
-                    </span>
-                    <button type="button" class="compact" id="open-sheets-btn">Open Contact Sheets</button>
+                    <div id="prep-result-wrap" hidden style="display:flex; flex-direction:column; gap:8px;">
+                      <select id="prep-chapter-select" aria-label="Prepared prompt batch or chapter" hidden></select>
+                      <div class="prompt-actions">
+                        <span class="copy-wrap">
+                          <button type="button" class="compact copy-button" data-copy-target="prep-prompt-text" aria-label="Copy director prompt">
+                            <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <rect x="9" y="9" width="11" height="11" rx="2"/>
+                              <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+                            </svg>
+                            <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                            </svg>
+                            <span>Copy Prompt</span>
+                          </button>
+                          <span class="copy-tip" role="status"></span>
+                        </span>
+                        <button type="button" class="compact" id="open-sheets-btn">Open Contact Sheets</button>
+                      </div>
+                      <span id="prep-chapter-meta" class="estimate-meta"></span>
+                      <details class="disclosure">
+                        <summary>Preview prompt text</summary>
+                        <textarea id="prep-prompt-text" class="code-input" readonly rows="5" style="margin-top:8px;"></textarea>
+                      </details>
+                    </div>
                   </div>
-                  <span id="prep-chapter-meta" class="estimate-meta"></span>
-                  <details class="disclosure">
-                    <summary>Preview prompt text</summary>
-                    <textarea id="prep-prompt-text" class="code-input" readonly rows="5" style="margin-top:8px;"></textarea>
-                  </details>
-                </div>
+                </details>
 
                 <div class="sub-block">
                   <label class="sub-title" for="paste-script-json">2. Paste AI JSON response</label>
                   <textarea
                     id="paste-script-json"
                     class="code-input"
-                    rows="5"
+                    rows="3"
                     placeholder='[{"chapter_id": "...", "beats": [...]}]'
                   ></textarea>
                   <div class="prompt-actions">
@@ -436,9 +447,14 @@
                     <button type="button" class="compact ghost" id="clear-pasted-script-btn" hidden>Clear Script</button>
                   </div>
                   <span id="pasted-script-status" class="inline-note mono">No script validated yet</span>
-                  <div id="script-progress-wrap" class="estimate-strip" hidden>
-                    <span id="script-progress-summary"><strong>0</strong> chapters ready</span>
-                    <span class="estimate-meta" id="script-progress-chapters" style="word-break:break-word;"></span>
+                  <div id="script-progress-wrap" class="estimate-strip script-progress-bar" hidden>
+                    <div class="script-progress-head">
+                      <span id="script-progress-summary"><strong>0</strong> chapters ready</span>
+                    </div>
+                    <details id="script-chapters-details" class="disclosure compact-disclosure">
+                      <summary id="script-progress-range">View chapters</summary>
+                      <div class="chapter-pill-list" id="script-progress-chapters"></div>
+                    </details>
                   </div>
                 </div>
               </div>
@@ -457,11 +473,14 @@
               </div>
 
               <div id="vo-script-wrap" class="sub-block" hidden>
-                <span class="sub-title">3. Copy narration script for external TTS</span>
+                <div class="field-head-row">
+                  <span class="sub-title">3. Voiceover script (external TTS)</span>
+                  <span class="status-pill" id="vo-hook-badge" hidden>Hook included</span>
+                </div>
                 <select id="vo-chunk-select" aria-label="Voiceover script chunk" hidden></select>
                 <div class="prompt-actions">
                   <span class="copy-wrap">
-                    <button type="button" class="compact copy-button" data-copy-target="vo-script-preview" aria-label="Copy voiceover script">
+                    <button type="button" class="compact btn-step-primary copy-button" data-copy-target="vo-script-preview" aria-label="Copy voiceover script">
                       <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="9" y="9" width="11" height="11" rx="2"/>
                         <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
@@ -473,32 +492,30 @@
                     </button>
                     <span class="copy-tip" role="status"></span>
                   </span>
-                  <button type="button" class="compact ghost" id="download-vo-script-btn">Download script.txt</button>
+                  <span class="copy-wrap">
+                    <button type="button" class="compact copy-button" data-copy-target="ai-studio-style-prompt" aria-label="Copy AI Studio style prompt">
+                      <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="9" width="11" height="11" rx="2"/>
+                        <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+                      </svg>
+                      <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                      </svg>
+                      <span>Copy AI Studio Style</span>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                  <button type="button" class="compact ghost" id="download-vo-script-btn">Download .txt</button>
                 </div>
                 <details class="disclosure">
                   <summary>Preview voiceover text</summary>
                   <textarea id="vo-script-preview" class="code-input" readonly rows="4" style="margin-top:8px;"></textarea>
                 </details>
-                <div class="sub-block" style="margin-top:10px;">
-                  <label class="sub-title" for="ai-studio-style-prompt">AI Studio voice style instructions</label>
-                  <textarea id="ai-studio-style-prompt" class="code-input" readonly rows="3">Read aloud as an energetic, fast-paced YouTube manhwa recap narrator. Keep a brisk, punchy rhythm (~1.15x normal speed) with minimal pauses between sentences, sharp urgency on the opening hook and fight scenes, and a crisp drop in tone on major reveals. Never drag out sentences or sound slow.</textarea>
-                  <div class="prompt-actions">
-                    <span class="copy-wrap">
-                      <button type="button" class="compact copy-button" data-copy-target="ai-studio-style-prompt" aria-label="Copy AI Studio style prompt">
-                        <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <rect x="9" y="9" width="11" height="11" rx="2"/>
-                          <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
-                        </svg>
-                        <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="M5 12.5l4.5 4.5L19 7.5"/>
-                        </svg>
-                        <span>Copy AI Studio Style Prompt</span>
-                      </button>
-                      <span class="copy-tip" role="status"></span>
-                    </span>
-                  </div>
-                  <span class="inline-note">Paste into Style Instructions in aistudio.google.com for brisk recap pacing.</span>
-                </div>
+                <details class="disclosure">
+                  <summary>Preview AI Studio style instructions</summary>
+                  <textarea id="ai-studio-style-prompt" class="code-input" readonly rows="3" style="margin-top:8px;">Read aloud as an energetic, fast-paced YouTube manhwa recap narrator. Keep a brisk, punchy rhythm (~1.15x normal speed) with minimal pauses between sentences, sharp urgency on the opening hook and fight scenes, and a crisp drop in tone on major reveals. Never drag out sentences or sound slow.</textarea>
+                  <span class="inline-note" style="display:block; margin-top:6px;">Paste into Style Instructions in aistudio.google.com for brisk recap pacing.</span>
+                </details>
               </div>
             </section>
 
@@ -714,6 +731,7 @@
                     <label class="field-label" for="encoder-select">Video encoder</label>
                     <select id="encoder-select" name="encoder">
                       <option value="auto">Auto (Fastest)</option>
+                      <option value="nvenc">NVIDIA Hardware (NVENC)</option>
                       <option value="qsv">Intel Hardware (QSV)</option>
                       <option value="x264">CPU Software (x264)</option>
                     </select>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -62,7 +63,7 @@ from manhwa_recap.models import (
     WordTiming,
 )
 from manhwa_recap.onnx_layers import prepare_chapter_layers
-from manhwa_recap.renderer_gl import create_renderer
+from manhwa_recap.renderer_gl import GLRenderer, create_renderer
 from manhwa_recap.slicer import slice_chapter
 from manhwa_recap.sources import SourceRegistry
 from manhwa_recap.tts import (
@@ -94,6 +95,64 @@ class ProgressEvent:
     chapter_id: str = ""
     elapsed_s: float = 0.0
     eta_s: float | None = None
+    chapter_index: int = 0
+    chapter_total: int = 0
+    progress: float | None = None
+
+
+class _EtaTracker:
+    """Frame-rate-based ETA estimator that excludes resumed checkpoints and setup spikes."""
+
+    def __init__(self, total_chapters: int) -> None:
+        self.total_chapters = max(1, int(total_chapters))
+        self.completed_chapter_frames: list[int] = []
+        self.rendered_frames_total = 0
+        self.render_active_s = 0.0
+        self.ewma_fps: float | None = None
+
+    def record_group(self, frames_delta: int, dt_s: float) -> None:
+        if frames_delta <= 0 or dt_s <= 0.0:
+            return
+        self.rendered_frames_total += int(frames_delta)
+        self.render_active_s += float(dt_s)
+        inst_fps = float(frames_delta) / float(dt_s)
+        if self.ewma_fps is None:
+            self.ewma_fps = inst_fps
+        else:
+            alpha = 0.25
+            self.ewma_fps = (1.0 - alpha) * self.ewma_fps + alpha * inst_fps
+
+    def record_chapter_done(self, chapter_frames: int) -> None:
+        if chapter_frames > 0:
+            self.completed_chapter_frames.append(int(chapter_frames))
+
+    def estimate_eta_s(
+        self,
+        chapter_idx: int,
+        remaining_chapters_after_current: int,
+        ch_written: int,
+        ch_total_frames: int,
+        mux_overhead_frac: float = 0.04,
+    ) -> float | None:
+        _ = chapter_idx
+        if self.render_active_s < 1.5 or self.rendered_frames_total < 12:
+            return None
+        overall_fps = float(self.rendered_frames_total) / max(1e-6, self.render_active_s)
+        blended_fps = (
+            0.55 * overall_fps + 0.45 * self.ewma_fps
+            if self.ewma_fps is not None
+            else overall_fps
+        )
+        avg_ch_frames = (
+            sum(self.completed_chapter_frames) / float(len(self.completed_chapter_frames))
+            if self.completed_chapter_frames
+            else float(max(1, ch_total_frames))
+        )
+        rem_current = max(0, int(ch_total_frames) - int(ch_written))
+        rem_after = max(0, int(remaining_chapters_after_current)) * avg_ch_frames
+        rem_render_s = (rem_current + rem_after) / max(1e-3, blended_fps)
+        mux_s = max(1.5, min(25.0, (rem_render_s + self.render_active_s) * mux_overhead_frac))
+        return round(max(0.0, rem_render_s + mux_s), 1)
 
 
 def _check_cancel(cancel_event: threading.Event | None) -> None:
@@ -516,6 +575,12 @@ def _render_chapter_segment(
     start_clock: float,
     emit: Callable[[ProgressEvent], None],
     cancel_event: threading.Event | None,
+    chapter_index: int = 1,
+    chapter_total: int = 1,
+    ch_progress_base: float = 0.0,
+    ch_progress_span: float = 1.0,
+    eta_tracker: _EtaTracker | None = None,
+    renderer: Any | None = None,
 ) -> int:
     total_frames = max(1, int(round(chapter_dur_s * cfg.fps)))
     chunks = chunk_captions(chapter_words) if (cfg.captions and chapter_words) else []
@@ -529,7 +594,10 @@ def _render_chapter_segment(
     if not items:
         raise ValueError(f"Timeline for chapter '{chapter_id}' is empty.")
 
-    renderer = create_renderer(width, height, mode=cfg.mode, backend=cfg.renderer)
+    owns_renderer = renderer is None
+    if owns_renderer:
+        renderer = create_renderer(width, height, mode=cfg.mode, backend=cfg.renderer)
+    use_rgba = isinstance(renderer, GLRenderer) and cfg.mode == "recap"
     writer = StreamingVideoWriter(
         seg_mp4,
         width=width,
@@ -569,10 +637,12 @@ def _render_chapter_segment(
         written += 1
 
     try:
+        prev_group_end = time.monotonic()
         for item_idx, (grp, start_f, n_frames) in enumerate(items):
             _check_cancel(cancel_event)
             if written >= total_frames:
                 break
+            written_before = written
 
             # Hold the last uncaptioned frame across any gap before start_f so captions stay locked.
             if last_raw_frame is not None:
@@ -647,25 +717,27 @@ def _render_chapter_segment(
                 local_t = local_i / float(cfg.fps)
                 global_t = global_f / float(cfg.fps)
 
-                frame_rgb = renderer.render_panel_frame(
-                    panel_bgr,
-                    framing=framing,
-                    camera=camera,
-                    u=u,
-                    local_t=local_t,
-                    global_t=global_t,
-                    dur_s=dur_s,
-                    vfx=vfx_name,
-                    depth_map=depth_img,
-                    fg_rgba=fg_bgra,
-                    bg_inpaint=bg_bgr,
-                    bubble_mask=bubble_img,
-                    impact_guard=impact_guard,
-                    is_card=is_card,
-                    input_is_bgr=True,
-                    subject_x=subj_x,
-                    subject_y=subj_y,
-                )
+                render_kwargs: dict[str, Any] = {
+                    "framing": framing,
+                    "camera": camera,
+                    "u": u,
+                    "local_t": local_t,
+                    "global_t": global_t,
+                    "dur_s": dur_s,
+                    "vfx": vfx_name,
+                    "depth_map": depth_img,
+                    "fg_rgba": fg_bgra,
+                    "bg_inpaint": bg_bgr,
+                    "bubble_mask": bubble_img,
+                    "impact_guard": impact_guard,
+                    "is_card": is_card,
+                    "input_is_bgr": True,
+                    "subject_x": subj_x,
+                    "subject_y": subj_y,
+                }
+                if use_rgba:
+                    render_kwargs["return_rgba"] = True
+                frame_rgb = renderer.render_panel_frame(panel_bgr, **render_kwargs)
 
                 if local_i < overlap_in:
                     frame_rgb = _blend_transition_frame(
@@ -683,6 +755,27 @@ def _render_chapter_segment(
                     _write_out(frame_rgb, skip_caption=skip_caption, keep_raw=is_group_last_written)
 
             tail_frames = new_tail
+            group_t0 = time.monotonic() if item_idx == 0 else prev_group_end
+            group_dt = max(1e-4, time.monotonic() - group_t0)
+            prev_group_end = time.monotonic()
+            if eta_tracker is not None:
+                eta_tracker.record_group(written - written_before, group_dt)
+            render_start_frac = 0.15 if cfg.mode == "cinematic" else 0.08
+            frac = min(1.0, written / float(max(1, total_frames)))
+            overall = min(
+                0.96,
+                ch_progress_base + (render_start_frac + (1.0 - render_start_frac) * frac) * ch_progress_span,
+            )
+            eta_s = (
+                eta_tracker.estimate_eta_s(
+                    chapter_idx=chapter_index,
+                    remaining_chapters_after_current=max(0, chapter_total - chapter_index),
+                    ch_written=written,
+                    ch_total_frames=total_frames,
+                )
+                if eta_tracker is not None
+                else None
+            )
             emit(
                 ProgressEvent(
                     stage="render",
@@ -691,6 +784,10 @@ def _render_chapter_segment(
                     total=len(items),
                     chapter_id=chapter_id,
                     elapsed_s=time.monotonic() - start_clock,
+                    eta_s=eta_s,
+                    chapter_index=chapter_index,
+                    chapter_total=chapter_total,
+                    progress=round(overall, 4),
                 )
             )
 
@@ -716,7 +813,10 @@ def _render_chapter_segment(
         writer.abort()
         raise
     finally:
-        renderer.close()
+        if owns_renderer:
+            renderer.close()
+        elif hasattr(renderer, "clear_cache"):
+            renderer.clear_cache()
 
     return written
 
@@ -729,14 +829,20 @@ def _prepare_tts_chapter_audio(
     pronunciations: dict[str, str],
     env_keys: dict[str, str],
 ) -> tuple[np.ndarray, list[tuple[str, float, float]], list[WordTiming]]:
+    synth_kwargs: dict[str, Any] = {
+        "provider": cfg.tts_provider,
+        "voice": cfg.tts_voice,
+        "pronunciations": pronunciations,
+        "api_keys": env_keys,
+        "model": cfg.tts_model,
+    }
+    native_kokoro_speed = cfg.tts_provider == "kokoro" and abs(cfg.voice_speed - 1.0) > 1e-3
+    if native_kokoro_speed:
+        synth_kwargs["speed"] = cfg.voice_speed
     synthesized: list[SynthesizedBeat] = synthesize_chapter(
         beat_sheet,
         tts_cache_dir,
-        provider=cfg.tts_provider,
-        voice=cfg.tts_voice,
-        pronunciations=pronunciations,
-        api_keys=env_keys,
-        model=cfg.tts_model,
+        **synth_kwargs,
     )
     synth_by_id = {sb.beat_id: sb for sb in synthesized}
 
@@ -756,7 +862,7 @@ def _prepare_tts_chapter_audio(
             pcm = np.repeat(pcm, 2, axis=0)
         orig_dur_s = float(pcm.shape[1]) / float(SAMPLE_RATE) if pcm.shape[1] > 0 else float(sb.duration_s)
         time_scale = 1.0
-        if abs(cfg.voice_speed - 1.0) > 1e-3 and pcm.shape[1] > 0:
+        if cfg.tts_provider != "kokoro" and abs(cfg.voice_speed - 1.0) > 1e-3 and pcm.shape[1] > 0:
             pcm = time_stretch_audio(pcm, cfg.voice_speed, sr=SAMPLE_RATE)
             new_dur_s = float(pcm.shape[1]) / float(SAMPLE_RATE)
             if orig_dur_s > 1e-6:
@@ -1007,6 +1113,10 @@ def run_pipeline(
                 current=0,
                 total=len(chapters),
                 elapsed_s=time.monotonic() - start_clock,
+                eta_s=None,
+                chapter_index=0,
+                chapter_total=len(chapters),
+                progress=0.02,
             )
         )
         byo_prepared = _prepare_byo_multi_chapter_audio(
@@ -1024,276 +1134,434 @@ def run_pipeline(
     mood_votes: Counter[str] = Counter()
     global_time_offset_s = 0.0
     rolling_recap = ""
+    n_ch = len(chapters)
+    ch_span = 0.92 / float(max(1, n_ch))
+    eta_tracker = _EtaTracker(total_chapters=n_ch)
+    shared_renderer: Any | None = None
+    prefetch_abort = threading.Event()
+    prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ch-prefetch")
+    prefetched_idx: int | None = None
+    prefetched_fut: Future[Any] | None = None
 
-    for idx, (ch_ref, slug) in enumerate(zip(chapters, chapter_slugs)):
-        _check_cancel(cancel_event)
-        seg_mp4 = segments_dir / f"{slug}.mp4"
-        meta_path = segments_dir / f"{slug}.meta.json"
-        done_path = segments_dir / f"{slug}.done"
-        voice_npy = audio_dir / f"{slug}_voice.npy"
-
+    def _can_prefetch_chapter(next_idx: int) -> bool:
+        if next_idx >= n_ch or cfg.audio_path:
+            return False
+        if prefetch_abort.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            return False
+        next_ch = chapters[next_idx]
+        next_slug = chapter_slugs[next_idx]
         if cfg.resume:
-            meta = _checkpoint_valid(
-                seg_mp4=seg_mp4,
-                meta_path=meta_path,
-                done_path=done_path,
-                width=width,
-                height=height,
-                fps=cfg.fps,
-                mode=cfg.mode,
-                codec=codec,
-                cfg=cfg,
+            if (
+                _checkpoint_valid(
+                    seg_mp4=segments_dir / f"{next_slug}.mp4",
+                    meta_path=segments_dir / f"{next_slug}.meta.json",
+                    done_path=segments_dir / f"{next_slug}.done",
+                    width=width,
+                    height=height,
+                    fps=cfg.fps,
+                    mode=cfg.mode,
+                    codec=codec,
+                    cfg=cfg,
+                )
+                is not None
+            ):
+                return False
+        has_independent_script = (
+            bool(cfg.script_path)
+            or next_ch.id in cached_beat_sheets
+            or (cfg.resume and (director_root / next_slug / "beats.json").is_file())
+        )
+        return has_independent_script
+
+    def _prefetch_chapter_prep(
+        target_idx: int,
+    ) -> tuple[
+        PanelManifest,
+        BeatSheet,
+        dict[str, str],
+        np.ndarray,
+        list[tuple[str, float, float]],
+        list[WordTiming],
+    ]:
+        t_ch = chapters[target_idx]
+        t_slug = chapter_slugs[target_idx]
+        if prefetch_abort.is_set():
+            raise PipelineCancelledError("Prefetch aborted.")
+        _check_cancel(cancel_event)
+        if t_ch.id in cached_manifests:
+            p_manifest = cached_manifests[t_ch.id]
+        else:
+            p_input = source.fetch_chapter(t_ch, raw_root / t_slug)
+            p_manifest = slice_chapter(
+                p_input,
+                sliced_root / t_slug,
+                chapter_id=t_ch.id,
+                build_director_assets=_needs_director_assets(cfg, director_root / t_slug),
             )
-            if meta is not None:
-                ch_voice = np.load(str(meta["voice_pcm_path"]))
-                ch_dur_s = float(meta["duration_s"])
-                ch_words = [
-                    WordTiming(
-                        text=w["text"],
-                        start=global_time_offset_s + float(w["start"]),
-                        end=global_time_offset_s + float(w["end"]),
-                    )
-                    for w in meta.get("words", [])
-                ]
-                ch_sfx = [
-                    (global_time_offset_s + float(t_s), str(cue))
-                    for t_s, cue in meta.get("sfx_events", [])
-                ]
-                if meta.get("chapter_recap"):
-                    rolling_recap = str(meta["chapter_recap"])
-                ch_dom_mood = str(meta.get("dominant_mood", "tense"))
-                raw_spans = meta.get("mood_spans")
-                if isinstance(raw_spans, list) and raw_spans:
-                    all_mood_spans.extend(
-                        (
-                            global_time_offset_s + float(sp[0]),
-                            global_time_offset_s + float(sp[1]),
-                            str(sp[2]),
+        if prefetch_abort.is_set():
+            raise PipelineCancelledError("Prefetch aborted.")
+        _check_cancel(cancel_event)
+        if t_ch.id in cached_beat_sheets:
+            p_bs = cached_beat_sheets[t_ch.id]
+        else:
+            p_bs = _obtain_beat_sheet(
+                cfg=cfg,
+                manifest=p_manifest,
+                chapter_index=target_idx,
+                total_chapters=len(chapters),
+                director_dir=director_root / t_slug,
+                series_context=series_context,
+                prev_recap="",
+                env_keys=env_keys,
+            )
+        if prefetch_abort.is_set():
+            raise PipelineCancelledError("Prefetch aborted.")
+        _check_cancel(cancel_event)
+        p_pron = load_pronunciations(series_dir, extra_path=extra_pron_path, beat_sheet=p_bs)
+        p_voice, p_durs, p_words = _prepare_tts_chapter_audio(
+            cfg=cfg,
+            beat_sheet=p_bs,
+            tts_cache_dir=tts_cache_dir,
+            pronunciations=p_pron,
+            env_keys=env_keys,
+        )
+        return p_manifest, p_bs, p_pron, p_voice, p_durs, p_words
+
+    try:
+        for idx, (ch_ref, slug) in enumerate(zip(chapters, chapter_slugs)):
+            _check_cancel(cancel_event)
+            ch_base = 0.04 + idx * ch_span
+            ch_num = idx + 1
+            seg_mp4 = segments_dir / f"{slug}.mp4"
+            meta_path = segments_dir / f"{slug}.meta.json"
+            done_path = segments_dir / f"{slug}.done"
+            voice_npy = audio_dir / f"{slug}_voice.npy"
+
+            if cfg.resume:
+                meta = _checkpoint_valid(
+                    seg_mp4=seg_mp4,
+                    meta_path=meta_path,
+                    done_path=done_path,
+                    width=width,
+                    height=height,
+                    fps=cfg.fps,
+                    mode=cfg.mode,
+                    codec=codec,
+                    cfg=cfg,
+                )
+                if meta is not None:
+                    ch_voice = np.load(str(meta["voice_pcm_path"]))
+                    ch_dur_s = float(meta["duration_s"])
+                    ch_words = [
+                        WordTiming(
+                            text=w["text"],
+                            start=global_time_offset_s + float(w["start"]),
+                            end=global_time_offset_s + float(w["end"]),
                         )
-                        for sp in raw_spans
-                        if isinstance(sp, (list, tuple)) and len(sp) == 3
+                        for w in meta.get("words", [])
+                    ]
+                    ch_sfx = [
+                        (global_time_offset_s + float(t_s), str(cue))
+                        for t_s, cue in meta.get("sfx_events", [])
+                    ]
+                    if meta.get("chapter_recap"):
+                        rolling_recap = str(meta["chapter_recap"])
+                    ch_dom_mood = str(meta.get("dominant_mood", "tense"))
+                    raw_spans = meta.get("mood_spans")
+                    if isinstance(raw_spans, list) and raw_spans:
+                        all_mood_spans.extend(
+                            (
+                                global_time_offset_s + float(sp[0]),
+                                global_time_offset_s + float(sp[1]),
+                                str(sp[2]),
+                            )
+                            for sp in raw_spans
+                            if isinstance(sp, (list, tuple)) and len(sp) == 3
+                        )
+                    else:
+                        all_mood_spans.append(
+                            (global_time_offset_s, global_time_offset_s + ch_dur_s, ch_dom_mood)
+                        )
+                    mood_votes[ch_dom_mood] += 1
+                    segment_paths.append(seg_mp4)
+                    all_voice_pcms.append(ch_voice)
+                    all_words.extend(ch_words)
+                    all_sfx.extend(ch_sfx)
+                    global_time_offset_s += ch_dur_s
+                    _emit(
+                        ProgressEvent(
+                            stage="resume",
+                            message=f"Reused intact segment for {ch_ref.id}",
+                            current=ch_num,
+                            total=n_ch,
+                            chapter_id=ch_ref.id,
+                            elapsed_s=time.monotonic() - start_clock,
+                            chapter_index=ch_num,
+                            chapter_total=n_ch,
+                            progress=round(ch_base + ch_span, 4),
+                        )
                     )
+                    continue
                 else:
-                    all_mood_spans.append(
-                        (global_time_offset_s, global_time_offset_s + ch_dur_s, ch_dom_mood)
-                    )
-                mood_votes[ch_dom_mood] += 1
-                segment_paths.append(seg_mp4)
-                all_voice_pcms.append(ch_voice)
-                all_words.extend(ch_words)
-                all_sfx.extend(ch_sfx)
-                global_time_offset_s += ch_dur_s
+                    done_path.unlink(missing_ok=True)
+
+            if prefetched_idx == idx and prefetched_fut is not None:
                 _emit(
                     ProgressEvent(
-                        stage="resume",
-                        message=f"Reused intact segment for {ch_ref.id}",
-                        current=idx + 1,
-                        total=len(chapters),
+                        stage="audio",
+                        message=f"Preparing voiceover for {ch_ref.id}",
+                        current=ch_num,
+                        total=n_ch,
                         chapter_id=ch_ref.id,
                         elapsed_s=time.monotonic() - start_clock,
+                        chapter_index=ch_num,
+                        chapter_total=n_ch,
+                        progress=round(ch_base + 0.06 * ch_span, 4),
                     )
                 )
-                continue
-            else:
-                done_path.unlink(missing_ok=True)
-
-        # Stage 1: Fetch & slice chapter.
-        _emit(
-            ProgressEvent(
-                stage="slice",
-                message=f"Slicing chapter {ch_ref.id} ({idx + 1}/{len(chapters)})",
-                current=idx + 1,
-                total=len(chapters),
-                chapter_id=ch_ref.id,
-                elapsed_s=time.monotonic() - start_clock,
-            )
-        )
-        if ch_ref.id in cached_manifests:
-            manifest = cached_manifests[ch_ref.id]
-        else:
-            ch_input = source.fetch_chapter(ch_ref, raw_root / slug)
-            manifest = slice_chapter(
-                ch_input,
-                sliced_root / slug,
-                chapter_id=ch_ref.id,
-                build_director_assets=_needs_director_assets(cfg, director_root / slug),
-            )
-
-        _check_cancel(cancel_event)
-
-        # Stage 2: Director & script.
-        _emit(
-            ProgressEvent(
-                stage="direct",
-                message=f"Preparing script for {ch_ref.id}",
-                current=idx + 1,
-                total=len(chapters),
-                chapter_id=ch_ref.id,
-                elapsed_s=time.monotonic() - start_clock,
-            )
-        )
-        if ch_ref.id in cached_beat_sheets:
-            beat_sheet = cached_beat_sheets[ch_ref.id]
-        else:
-            beat_sheet = _obtain_beat_sheet(
-                cfg=cfg,
-                manifest=manifest,
-                chapter_index=idx,
-                total_chapters=len(chapters),
-                director_dir=director_root / slug,
-                series_context=series_context,
-                prev_recap=rolling_recap,
-                env_keys=env_keys,
-            )
-
-        _check_cancel(cancel_event)
-        pronunciations = load_pronunciations(series_dir, extra_path=extra_pron_path, beat_sheet=beat_sheet)
-
-        # Stage 3: Voiceover & alignment.
-        _emit(
-            ProgressEvent(
-                stage="audio",
-                message=f"Preparing voiceover for {ch_ref.id}",
-                current=idx + 1,
-                total=len(chapters),
-                chapter_id=ch_ref.id,
-                elapsed_s=time.monotonic() - start_clock,
-            )
-        )
-        if cfg.audio_path:
-            ch_voice, beat_durations, ch_words = byo_prepared[ch_ref.id]
-        else:
-            ch_voice, beat_durations, ch_words = _prepare_tts_chapter_audio(
-                cfg=cfg,
-                beat_sheet=beat_sheet,
-                tts_cache_dir=tts_cache_dir,
-                pronunciations=pronunciations,
-                env_keys=env_keys,
-            )
-
-        _check_cancel(cancel_event)
-
-        ch_dur_s = (
-            float(ch_voice.shape[1]) / float(SAMPLE_RATE)
-            if ch_voice.shape[1] > 0
-            else sum(d for _, _, d in beat_durations)
-        )
-        timeline = build_timeline(
-            beat_sheet,
-            manifest,
-            beat_durations,
-            fps=cfg.fps,
-            trans_frames=TRANS_FRAMES,
-            max_panel_frames=(
-                int(round(cfg.max_panel_s * cfg.fps)) if cfg.max_panel_s > 0.0 else None
-            ),
-        )
-
-        # Stage 4: Serialized ONNX layers (cinematic mode only).
-        layers: dict[str, dict[str, Any]] = {}
-        if cfg.mode == "cinematic":
-            _emit(
-                ProgressEvent(
-                    stage="onnx",
-                    message=f"Computing 2.5D layers for {ch_ref.id}",
-                    current=idx + 1,
-                    total=len(chapters),
-                    chapter_id=ch_ref.id,
-                    elapsed_s=time.monotonic() - start_clock,
+                fut_to_read = prefetched_fut
+                prefetched_idx = None
+                prefetched_fut = None
+                manifest, beat_sheet, pronunciations, ch_voice, beat_durations, ch_words = (
+                    fut_to_read.result()
                 )
+            else:
+                # Stage 1: Fetch & slice chapter.
+                _emit(
+                    ProgressEvent(
+                        stage="slice",
+                        message=f"Slicing chapter {ch_ref.id} ({ch_num}/{n_ch})",
+                        current=ch_num,
+                        total=n_ch,
+                        chapter_id=ch_ref.id,
+                        elapsed_s=time.monotonic() - start_clock,
+                        chapter_index=ch_num,
+                        chapter_total=n_ch,
+                        progress=round(ch_base + 0.02 * ch_span, 4),
+                    )
+                )
+                if ch_ref.id in cached_manifests:
+                    manifest = cached_manifests[ch_ref.id]
+                else:
+                    ch_input = source.fetch_chapter(ch_ref, raw_root / slug)
+                    manifest = slice_chapter(
+                        ch_input,
+                        sliced_root / slug,
+                        chapter_id=ch_ref.id,
+                        build_director_assets=_needs_director_assets(cfg, director_root / slug),
+                    )
+
+                _check_cancel(cancel_event)
+
+                # Stage 2: Director & script.
+                _emit(
+                    ProgressEvent(
+                        stage="direct",
+                        message=f"Preparing script for {ch_ref.id}",
+                        current=ch_num,
+                        total=n_ch,
+                        chapter_id=ch_ref.id,
+                        elapsed_s=time.monotonic() - start_clock,
+                        chapter_index=ch_num,
+                        chapter_total=n_ch,
+                        progress=round(ch_base + 0.04 * ch_span, 4),
+                    )
+                )
+                if ch_ref.id in cached_beat_sheets:
+                    beat_sheet = cached_beat_sheets[ch_ref.id]
+                else:
+                    beat_sheet = _obtain_beat_sheet(
+                        cfg=cfg,
+                        manifest=manifest,
+                        chapter_index=idx,
+                        total_chapters=len(chapters),
+                        director_dir=director_root / slug,
+                        series_context=series_context,
+                        prev_recap=rolling_recap,
+                        env_keys=env_keys,
+                    )
+
+                _check_cancel(cancel_event)
+                pronunciations = load_pronunciations(series_dir, extra_path=extra_pron_path, beat_sheet=beat_sheet)
+
+                # Stage 3: Voiceover & alignment.
+                _emit(
+                    ProgressEvent(
+                        stage="audio",
+                        message=f"Preparing voiceover for {ch_ref.id}",
+                        current=ch_num,
+                        total=n_ch,
+                        chapter_id=ch_ref.id,
+                        elapsed_s=time.monotonic() - start_clock,
+                        chapter_index=ch_num,
+                        chapter_total=n_ch,
+                        progress=round(ch_base + 0.06 * ch_span, 4),
+                    )
+                )
+                if cfg.audio_path:
+                    ch_voice, beat_durations, ch_words = byo_prepared[ch_ref.id]
+                else:
+                    ch_voice, beat_durations, ch_words = _prepare_tts_chapter_audio(
+                        cfg=cfg,
+                        beat_sheet=beat_sheet,
+                        tts_cache_dir=tts_cache_dir,
+                        pronunciations=pronunciations,
+                        env_keys=env_keys,
+                    )
+
+            _check_cancel(cancel_event)
+
+            ch_dur_s = (
+                float(ch_voice.shape[1]) / float(SAMPLE_RATE)
+                if ch_voice.shape[1] > 0
+                else sum(d for _, _, d in beat_durations)
             )
-            layers = prepare_chapter_layers(
+            timeline = build_timeline(
+                beat_sheet,
                 manifest,
-                onnx_cache_dir,
-                device=cfg.device,
-                hq_seg=cfg.hq_seg,
-                fast_inpaint=cfg.fast_inpaint,
+                beat_durations,
+                fps=cfg.fps,
+                trans_frames=TRANS_FRAMES,
+                max_panel_frames=(
+                    int(round(cfg.max_panel_s * cfg.fps)) if cfg.max_panel_s > 0.0 else None
+                ),
             )
 
-        _check_cancel(cancel_event)
+            # Stage 4: Serialized ONNX layers (cinematic mode only).
+            layers: dict[str, dict[str, Any]] = {}
+            if cfg.mode == "cinematic":
+                _emit(
+                    ProgressEvent(
+                        stage="onnx",
+                        message=f"Computing 2.5D layers for {ch_ref.id}",
+                        current=ch_num,
+                        total=n_ch,
+                        chapter_id=ch_ref.id,
+                        elapsed_s=time.monotonic() - start_clock,
+                        chapter_index=ch_num,
+                        chapter_total=n_ch,
+                        progress=round(ch_base + 0.14 * ch_span, 4),
+                    )
+                )
+                layers = prepare_chapter_layers(
+                    manifest,
+                    onnx_cache_dir,
+                    device=cfg.device,
+                    hq_seg=cfg.hq_seg,
+                    fast_inpaint=cfg.fast_inpaint,
+                )
 
-        # Stage 5: Render video segment atomically.
-        done_path.unlink(missing_ok=True)
-        n_frames = _render_chapter_segment(
-            cfg=cfg,
-            seg_mp4=seg_mp4,
-            width=width,
-            height=height,
-            codec=codec,
-            timeline=timeline,
-            chapter_words=ch_words,
-            chapter_dur_s=ch_dur_s,
-            layers=layers,
-            chapter_id=ch_ref.id,
-            start_clock=start_clock,
-            emit=_emit,
-            cancel_event=cancel_event,
-        )
-        if not verify_segment_file(seg_mp4):
-            raise RuntimeError(f"Rendered segment failed integrity check: {seg_mp4}")
+            _check_cancel(cancel_event)
 
-        tmp_npy = voice_npy.with_suffix(".tmp.npy")
-        with open(tmp_npy, "wb") as fh:
-            np.save(fh, ch_voice)
-        os.replace(tmp_npy, voice_npy)
+            # Overlap Chapter N+1 slice/director/TTS with Chapter N rendering when independent.
+            if prefetched_fut is None and _can_prefetch_chapter(idx + 1):
+                prefetched_idx = idx + 1
+                prefetched_fut = prefetch_pool.submit(_prefetch_chapter_prep, idx + 1)
 
-        ch_sfx = [(seg.start_frame / float(cfg.fps), cue) for seg in timeline for cue in seg.sfx]
-        dom_mood = _dominant_mood(beat_sheet)
-        ch_mood_spans = _timeline_mood_spans(timeline, cfg.fps, dom_mood, ch_dur_s)
-        meta = {
-            "chapter_id": ch_ref.id,
-            "chapter_recap": beat_sheet.chapter_recap,
-            "width": width,
-            "height": height,
-            "fps": cfg.fps,
-            "mode": cfg.mode,
-            "codec": codec,
-            "captions": cfg.captions,
-            "caption_style": cfg.caption_style,
-            "karaoke": cfg.karaoke,
-            "voice_speed": cfg.voice_speed,
-            "max_panel_s": cfg.max_panel_s,
-            "duration_s": ch_dur_s,
-            "n_frames": n_frames,
-            "dominant_mood": dom_mood,
-            "mood_spans": [[s, e, m] for s, e, m in ch_mood_spans],
-            "voice_pcm_path": str(voice_npy),
-            "words": [w.model_dump() for w in ch_words],
-            "sfx_events": [[t_s, cue] for t_s, cue in ch_sfx],
-        }
-        _atomic_write_text(meta_path, json.dumps(meta, indent=2))
-        _atomic_write_text(done_path, "ok\n")
+            if shared_renderer is None:
+                shared_renderer = create_renderer(width, height, mode=cfg.mode, backend=cfg.renderer)
 
-        if beat_sheet.chapter_recap.strip():
-            rolling_recap = beat_sheet.chapter_recap.strip()
-        mood_votes[dom_mood] += 1
-        all_mood_spans.extend(
-            (global_time_offset_s + s, global_time_offset_s + e, m)
-            for s, e, m in ch_mood_spans
-        )
-        segment_paths.append(seg_mp4)
-        all_voice_pcms.append(ch_voice)
-        all_words.extend(
-            WordTiming(
-                text=w.text,
-                start=global_time_offset_s + w.start,
-                end=global_time_offset_s + w.end,
+            # Stage 5: Render video segment atomically.
+            done_path.unlink(missing_ok=True)
+            n_frames = _render_chapter_segment(
+                cfg=cfg,
+                seg_mp4=seg_mp4,
+                width=width,
+                height=height,
+                codec=codec,
+                timeline=timeline,
+                chapter_words=ch_words,
+                chapter_dur_s=ch_dur_s,
+                layers=layers,
+                chapter_id=ch_ref.id,
+                start_clock=start_clock,
+                emit=_emit,
+                cancel_event=cancel_event,
+                chapter_index=ch_num,
+                chapter_total=n_ch,
+                ch_progress_base=ch_base,
+                ch_progress_span=ch_span,
+                eta_tracker=eta_tracker,
+                renderer=shared_renderer,
             )
-            for w in ch_words
-        )
-        all_sfx.extend((global_time_offset_s + t_s, cue) for t_s, cue in ch_sfx)
-        global_time_offset_s += ch_dur_s
+            eta_tracker.record_chapter_done(n_frames)
+            if not verify_segment_file(seg_mp4):
+                raise RuntimeError(f"Rendered segment failed integrity check: {seg_mp4}")
+
+            tmp_npy = voice_npy.with_suffix(".tmp.npy")
+            with open(tmp_npy, "wb") as fh:
+                np.save(fh, ch_voice)
+            os.replace(tmp_npy, voice_npy)
+
+            ch_sfx = [(seg.start_frame / float(cfg.fps), cue) for seg in timeline for cue in seg.sfx]
+            dom_mood = _dominant_mood(beat_sheet)
+            ch_mood_spans = _timeline_mood_spans(timeline, cfg.fps, dom_mood, ch_dur_s)
+            meta = {
+                "chapter_id": ch_ref.id,
+                "chapter_recap": beat_sheet.chapter_recap,
+                "width": width,
+                "height": height,
+                "fps": cfg.fps,
+                "mode": cfg.mode,
+                "codec": codec,
+                "captions": cfg.captions,
+                "caption_style": cfg.caption_style,
+                "karaoke": cfg.karaoke,
+                "voice_speed": cfg.voice_speed,
+                "max_panel_s": cfg.max_panel_s,
+                "duration_s": ch_dur_s,
+                "n_frames": n_frames,
+                "dominant_mood": dom_mood,
+                "mood_spans": [[s, e, m] for s, e, m in ch_mood_spans],
+                "voice_pcm_path": str(voice_npy),
+                "words": [w.model_dump() for w in ch_words],
+                "sfx_events": [[t_s, cue] for t_s, cue in ch_sfx],
+            }
+            _atomic_write_text(meta_path, json.dumps(meta, indent=2))
+            _atomic_write_text(done_path, "ok\n")
+
+            if beat_sheet.chapter_recap.strip():
+                rolling_recap = beat_sheet.chapter_recap.strip()
+            mood_votes[dom_mood] += 1
+            all_mood_spans.extend(
+                (global_time_offset_s + s, global_time_offset_s + e, m)
+                for s, e, m in ch_mood_spans
+            )
+            segment_paths.append(seg_mp4)
+            all_voice_pcms.append(ch_voice)
+            all_words.extend(
+                WordTiming(
+                    text=w.text,
+                    start=global_time_offset_s + w.start,
+                    end=global_time_offset_s + w.end,
+                )
+                for w in ch_words
+            )
+            all_sfx.extend((global_time_offset_s + t_s, cue) for t_s, cue in ch_sfx)
+            global_time_offset_s += ch_dur_s
+    finally:
+        prefetch_abort.set()
+        if prefetched_fut is not None:
+            prefetched_fut.cancel()
+        prefetch_pool.shutdown(wait=True, cancel_futures=True)
+        if shared_renderer is not None:
+            shared_renderer.close()
 
     _check_cancel(cancel_event)
 
     # Stage 6: Master audio mix, PyAV concat/mux, and SRT sidecar.
+    mux_elapsed = time.monotonic() - start_clock
     _emit(
         ProgressEvent(
             stage="mux",
             message="Mastering audio and assembling final MP4",
-            current=len(chapters),
-            total=len(chapters),
-            elapsed_s=time.monotonic() - start_clock,
+            current=n_ch,
+            total=n_ch,
+            elapsed_s=mux_elapsed,
+            eta_s=max(2.0, round(min(20.0, 0.03 * mux_elapsed), 1)),
+            chapter_index=n_ch,
+            chapter_total=n_ch,
+            progress=0.96,
         )
     )
     voice_master = (
@@ -1343,10 +1611,13 @@ def run_pipeline(
         ProgressEvent(
             stage="done",
             message=f"Finished {out_mp4.name}",
-            current=len(chapters),
-            total=len(chapters),
+            current=n_ch,
+            total=n_ch,
             elapsed_s=time.monotonic() - start_clock,
             eta_s=0.0,
+            chapter_index=n_ch,
+            chapter_total=n_ch,
+            progress=1.0,
         )
     )
     return out_mp4

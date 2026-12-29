@@ -96,7 +96,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--whisper-model", default="base.en", help="faster-whisper model for BYO audio.")
     p_render.add_argument(
         "--encoder",
-        choices=("auto", "qsv", "x264"),
+        choices=("auto", "nvenc", "qsv", "x264"),
         default="auto",
         help="H.264 encoder preference (default: auto).",
     )

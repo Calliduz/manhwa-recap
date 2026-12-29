@@ -7,7 +7,7 @@ from collections import OrderedDict
 from pathlib import Path
 import re
 
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -47,6 +47,53 @@ def _ends_with_punct(text: str, punct_set: frozenset[str]) -> bool:
     return stripped[-1] in punct_set
 
 
+def _split_em_dash_token(token: str) -> list[str]:
+    """Split interior em-dashes while keeping each ``—`` attached to the preceding word."""
+    if "—" not in token:
+        return [token]
+    raw_parts = token.split("—")
+    out: list[str] = []
+    for idx, part in enumerate(raw_parts):
+        if idx < len(raw_parts) - 1:
+            piece = f"{part}—"
+            if piece:
+                out.append(piece)
+        elif part:
+            out.append(part)
+    return out if len(out) > 1 else [token]
+
+
+def _expand_em_dash_words(words: list[WordTiming]) -> list[WordTiming]:
+    """Subdivide WordTiming entries containing interior em-dashes proportionally."""
+    expanded: list[WordTiming] = []
+    for w in words:
+        pieces = _split_em_dash_token(w.text)
+        if len(pieces) <= 1:
+            expanded.append(w)
+            continue
+        start_s = float(w.start)
+        end_s = max(start_s, float(w.end))
+        dur_s = end_s - start_s
+        if dur_s <= 0.0:
+            expanded.extend(WordTiming(text=p, start=start_s, end=start_s) for p in pieces)
+            continue
+        weights = [max(1, len(_WORD_CHAR_RE.sub("", p))) for p in pieces]
+        total_w = float(sum(weights))
+        cum = 0.0
+        prev_end = start_s
+        last_idx = len(pieces) - 1
+        for idx, (piece, wt) in enumerate(zip(pieces, weights)):
+            p_start = start_s if idx == 0 else prev_end
+            cum += wt
+            if idx == last_idx:
+                p_end = end_s
+            else:
+                p_end = max(p_start, min(end_s, start_s + dur_s * (cum / total_w)))
+            expanded.append(WordTiming(text=piece, start=p_start, end=p_end))
+            prev_end = p_end
+    return expanded
+
+
 def remap_display_words(display_text: str, spoken_words: list[WordTiming]) -> list[WordTiming]:
     """Map display tokens onto spoken word timings, handling token count mismatches cleanly.
 
@@ -54,7 +101,10 @@ def remap_display_words(display_text: str, spoken_words: list[WordTiming]) -> li
     the aligned spoken transcript, display tokens are distributed proportionally across
     the exact outer ``[start, end]`` span of ``spoken_words`` without drifting.
     """
-    tokens = [tok for tok in display_text.split() if tok]
+    tokens: list[str] = []
+    for raw_tok in display_text.split():
+        if raw_tok:
+            tokens.extend(_split_em_dash_token(raw_tok))
     if not tokens or not spoken_words:
         return []
 
@@ -130,11 +180,17 @@ def chunk_captions(
     max_words = max(1, int(max_words))
     max_chars = max(1, int(max_chars))
 
-    cleaned = [
-        WordTiming(text=w.text.strip(), start=float(w.start), end=max(float(w.start), float(w.end)))
-        for w in words
-        if w.text and w.text.strip()
-    ]
+    cleaned = _expand_em_dash_words(
+        [
+            WordTiming(
+                text=w.text.strip(),
+                start=float(w.start),
+                end=max(float(w.start), float(w.end)),
+            )
+            for w in words
+            if w.text and w.text.strip()
+        ]
+    )
     if not cleaned:
         return []
 
@@ -246,7 +302,7 @@ class CaptionRenderer:
         font_path: str | Path | None = None,
         font_size: int | None = None,
         style: Literal["pill", "outline"] = "pill",
-        active_scale: float = 1.08,
+        active_scale: float = 1.06,
         fade_s: float = 0.09,
         active_color: tuple[int, int, int] = (255, 224, 102),
         text_color: tuple[int, int, int] = (248, 250, 252),
@@ -264,11 +320,16 @@ class CaptionRenderer:
         self.active_color = active_color
         self.text_color = text_color
         self.pill_color = pill_color
-        # Bounded LRU cache: (frame_w, frame_h, chunk_idx, active_word_idx) -> (x0, y0, rgb_f32, alpha_f32)
+        # Bounded LRU cache: (frame_w, frame_h, chunk_idx, active_word_idx) -> (x0, y0, rgb_u8, alpha_u8)
         self._max_cache_entries = 32
         self._pill_cache: OrderedDict[tuple[int, int, int, int], tuple[int, int, np.ndarray, np.ndarray]] = (
             OrderedDict()
         )
+        # Bounded LRU cache for active-word-invariant chunk layout & pre-blurred outline shadow.
+        self._max_layout_entries = 16
+        self._chunk_layout_cache: OrderedDict[tuple[int, int, int], dict[str, Any]] = OrderedDict()
+        # Companion precomputed uint16 tables for fast exact integer alpha blending.
+        self._blend_cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray]] = {}
         self._font_cache: dict[int, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 
     def _get_font(self, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -322,33 +383,98 @@ class CaptionRenderer:
         fade_out = (chunk.end - time_s) / eff_fade
         return float(max(0.0, min(1.0, fade_in, fade_out)))
 
+    @staticmethod
+    def _supports_anchor(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> bool:
+        return hasattr(font, "getmetrics") and hasattr(font, "getlength")
+
     def _measure_word_widths(
         self,
         draw: ImageDraw.ImageDraw,
         tokens: list[str],
         font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+        active_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
         stroke_w: int,
-    ) -> tuple[list[int], int, int]:
-        widths: list[int] = []
-        max_h = 0
+        is_outline: bool,
+    ) -> tuple[list[float], float, int, int, int]:
+        has_anchor = self._supports_anchor(font) and self._supports_anchor(active_font)
+        widths: list[float] = []
         for tok in tokens:
-            bbox = draw.textbbox((0, 0), tok, font=font, stroke_width=stroke_w)
-            widths.append(max(1, bbox[2] - bbox[0]))
-            max_h = max(max_h, bbox[3] - bbox[1])
-        space_bbox = draw.textbbox((0, 0), " ", font=font, stroke_width=stroke_w)
-        space_w = max(4, space_bbox[2] - space_bbox[0])
-        return widths, space_w, max(1, max_h)
+            if has_anchor:
+                widths.append(max(1.0, float(font.getlength(tok))))
+            else:
+                bbox = draw.textbbox((0, 0), tok, font=font, stroke_width=stroke_w)
+                widths.append(float(max(1, bbox[2] - bbox[0])))
+
+        if has_anchor:
+            raw_space = float(font.getlength(" "))
+        else:
+            sp_bbox = draw.textbbox((0, 0), " ", font=font, stroke_width=0)
+            raw_space = float(max(4, sp_bbox[2] - sp_bbox[0]))
+        space_w = max(6.0, raw_space + stroke_w * (0.85 if is_outline else 0.5))
+
+        top_extent = 1
+        bot_extent = 1
+        sample_tokens = ["Hgy", *tokens]
+        if has_anchor:
+            for sample in sample_tokens:
+                b = draw.textbbox((0, 0), sample, font=active_font, anchor="ls", stroke_width=stroke_w)
+                top_extent = max(top_extent, int(np.ceil(-b[1])))
+                bot_extent = max(bot_extent, int(np.ceil(b[3])))
+        else:
+            for sample in sample_tokens:
+                b = draw.textbbox((0, 0), sample, font=active_font, stroke_width=stroke_w)
+                top_extent = max(top_extent, int(np.ceil(b[3] - b[1])))
+            bot_extent = max(2, stroke_w)
+
+        line_h = max(1, top_extent + bot_extent)
+        return widths, space_w, top_extent, bot_extent, line_h
 
     def _wrap_tokens(
         self,
         tokens: list[str],
-        widths: list[int],
-        space_w: int,
-        max_inner_w: int,
+        widths: list[float],
+        space_w: float,
+        max_inner_w: float,
     ) -> list[list[int]]:
+        if not tokens:
+            return []
+
+        def _line_width(start: int, end: int) -> float:
+            if end <= start:
+                return 0.0
+            return sum(widths[start:end]) + space_w * max(0, end - start - 1)
+
+        total_w = _line_width(0, len(tokens))
+        if len(tokens) <= 1 or total_w <= max_inner_w:
+            return [list(range(len(tokens)))]
+
+        best_split: int | None = None
+        best_score = float("inf")
+        for k in range(1, len(tokens)):
+            w1 = _line_width(0, k)
+            w2 = _line_width(k, len(tokens))
+            if w1 <= max_inner_w and w2 <= max_inner_w:
+                orphan_penalty = (
+                    max_inner_w * 0.35
+                    if len(tokens) >= 4 and (k == 1 or len(tokens) - k == 1)
+                    else 0.0
+                )
+                punct_bonus = (
+                    max_inner_w * 0.08
+                    if _ends_with_punct(tokens[k - 1], _SOFT_PUNCT | _HARD_PUNCT)
+                    else 0.0
+                )
+                score = abs(w1 - w2) + orphan_penalty - punct_bonus
+                if score < best_score:
+                    best_score = score
+                    best_split = k
+
+        if best_split is not None:
+            return [list(range(best_split)), list(range(best_split, len(tokens)))]
+
         lines: list[list[int]] = []
         current: list[int] = []
-        cur_w = 0
+        cur_w = 0.0
         for i, w in enumerate(widths):
             projected = w if not current else cur_w + space_w + w
             if current and projected > max_inner_w:
@@ -362,13 +488,18 @@ class CaptionRenderer:
             lines.append(current)
         return lines
 
-    def _build_pill(
+    def _get_chunk_layout(
         self,
         frame_w: int,
         frame_h: int,
         chunk_idx: int,
-        active_idx: int,
-    ) -> tuple[int, int, np.ndarray, np.ndarray]:
+    ) -> dict[str, Any]:
+        layout_key = (frame_w, frame_h, chunk_idx)
+        cached = self._chunk_layout_cache.get(layout_key)
+        if cached is not None:
+            self._chunk_layout_cache.move_to_end(layout_key)
+            return cached
+
         chunk = self.chunks[chunk_idx]
         tokens = [w.text for w in chunk.words] if chunk.words else chunk.text.split()
         if not tokens:
@@ -382,10 +513,8 @@ class CaptionRenderer:
         base_size = self.font_size if self.font_size is not None else max(18, int(round(frame_w * 0.052)))
         min_size = max(10, int(round(frame_w * 0.02)))
         is_outline = self.style == "outline"
-        pad_x = max(10, int(round(frame_w * (0.022 if is_outline else 0.032))))
-        pad_y = max(6, int(round(safe_h * (0.10 if is_outline else 0.14))))
-        max_inner_w = max(8, max_pill_w - 2 * pad_x)
-        max_inner_h = max(8, safe_h - 2 * pad_y)
+        base_pad_x = max(10, int(round(frame_w * (0.018 if is_outline else 0.032))))
+        base_pad_y = max(6, int(round(safe_h * (0.08 if is_outline else 0.14))))
 
         dummy = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
         dummy_draw = ImageDraw.Draw(dummy)
@@ -393,33 +522,54 @@ class CaptionRenderer:
         chosen_size = base_size
         chosen_font = self._get_font(base_size)
         chosen_active_font = chosen_font
-        chosen_stroke = max(2 if is_outline else 1, base_size // (10 if is_outline else 18))
-        chosen_widths: list[int] = []
-        chosen_space = 8
+        chosen_stroke = max(3, int(round(base_size * 0.115))) if is_outline else max(1, int(round(base_size * 0.05)))
+        chosen_widths: list[float] = [float(base_size)] * len(tokens)
+        chosen_space = float(max(6, base_size // 3))
+        chosen_top_extent = base_size
+        chosen_bot_extent = max(2, chosen_stroke)
         chosen_line_h = base_size
         chosen_lines: list[list[int]] = [list(range(len(tokens)))]
-        chosen_line_gap = max(2, base_size // 6)
+        chosen_line_gap = max(4, int(round(base_size * 0.16)))
+        chosen_pad_x = base_pad_x
+        chosen_pad_top = base_pad_y
+        chosen_pad_bot = base_pad_y
+        chosen_shadow_dy = max(3, base_size // 11)
+        chosen_shadow_blur = max(3, base_size // 12)
+        chosen_shadow_extra = max(2, base_size // 18)
 
         size = base_size
         while size >= min_size:
             font = self._get_font(size)
-            stroke_w = max(2 if is_outline else 1, size // (10 if is_outline else 18))
+            stroke_w = max(3, int(round(size * 0.115))) if is_outline else max(1, int(round(size * 0.05)))
             active_size = int(round(size * self.active_scale))
-            active_font = self._get_font(active_size) if (active_idx >= 0 and active_size > size) else font
-            widths, space_w, line_h = self._measure_word_widths(dummy_draw, tokens, font, stroke_w)
-            if active_idx >= 0 and active_idx < len(tokens) and active_font is not font:
-                a_bbox = dummy_draw.textbbox(
-                    (0, 0),
-                    tokens[active_idx],
-                    font=active_font,
-                    stroke_width=stroke_w,
-                )
-                widths[active_idx] = max(widths[active_idx], a_bbox[2] - a_bbox[0])
-                line_h = max(line_h, a_bbox[3] - a_bbox[1])
-            line_gap = max(2, line_h // 5)
+            active_font = self._get_font(active_size) if active_size > size else font
+            widths, space_w, top_extent, bot_extent, line_h = self._measure_word_widths(
+                dummy_draw, tokens, font, active_font, stroke_w, is_outline
+            )
+
+            shadow_dy = max(3, size // 11) if is_outline else 0
+            shadow_blur = max(3, size // 12) if is_outline else 0
+            shadow_extra = max(2, size // 18) if is_outline else 0
+            shadow_pad_x = shadow_blur + shadow_extra if is_outline else 0
+            shadow_pad_top = max(0, shadow_blur + shadow_extra - shadow_dy) if is_outline else 0
+            shadow_pad_bot = shadow_dy + shadow_blur + shadow_extra if is_outline else 0
+
+            active_overhang = int(
+                np.ceil(stroke_w + max(widths) * max(0.0, self.active_scale - 1.0) * 0.5)
+            )
+            pad_x_eff = base_pad_x if not is_outline else max(base_pad_x, active_overhang + shadow_pad_x)
+            if not is_outline:
+                pad_x_eff = max(base_pad_x, active_overhang + 4)
+            pad_top_eff = base_pad_y if not is_outline else max(base_pad_y, shadow_pad_top + 2)
+            pad_bot_eff = base_pad_y if not is_outline else max(base_pad_y, shadow_pad_bot + 2)
+
+            max_inner_w = max(8.0, float(max_pill_w - 2 * pad_x_eff))
+            max_inner_h = max(8, safe_h - pad_top_eff - pad_bot_eff)
+
+            line_gap = max(4, int(round(size * 0.16)))
             lines = self._wrap_tokens(tokens, widths, space_w, max_inner_w)
             widest_line = max(
-                sum(widths[i] for i in line) + space_w * max(0, len(line) - 1) for line in lines
+                sum(widths[i] for i in line) + space_w * max(0.0, len(line) - 1) for line in lines
             )
             total_h = len(lines) * line_h + max(0, len(lines) - 1) * line_gap
 
@@ -429,73 +579,160 @@ class CaptionRenderer:
             chosen_stroke = stroke_w
             chosen_widths = widths
             chosen_space = space_w
+            chosen_top_extent = top_extent
+            chosen_bot_extent = bot_extent
             chosen_line_h = line_h
             chosen_lines = lines
             chosen_line_gap = line_gap
+            chosen_pad_x = pad_x_eff
+            chosen_pad_top = pad_top_eff
+            chosen_pad_bot = pad_bot_eff
+            chosen_shadow_dy = shadow_dy
+            chosen_shadow_blur = shadow_blur
+            chosen_shadow_extra = shadow_extra
 
             if widest_line <= max_inner_w and total_h <= max_inner_h and len(lines) <= 2:
                 break
             size -= 2
 
         line_widths = [
-            sum(chosen_widths[i] for i in line) + chosen_space * max(0, len(line) - 1)
+            sum(chosen_widths[i] for i in line) + chosen_space * max(0.0, len(line) - 1)
             for line in chosen_lines
         ]
         widest = max(line_widths)
         text_h = len(chosen_lines) * chosen_line_h + max(0, len(chosen_lines) - 1) * chosen_line_gap
 
-        pill_w = widest + 2 * pad_x
-        pill_h = text_h + 2 * pad_y
+        pill_w = max(1, int(np.ceil(widest)) + 2 * chosen_pad_x)
+        pill_h = max(1, text_h + chosen_pad_top + chosen_pad_bot)
+        has_anchor = self._supports_anchor(chosen_font) and self._supports_anchor(chosen_active_font)
 
-        canvas = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
-        shadow_layer = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0)) if is_outline else None
-        shadow_draw = ImageDraw.Draw(shadow_layer) if shadow_layer is not None else None
-        draw = ImageDraw.Draw(canvas)
+        slot_positions: list[tuple[int, float, float, str]] = []
+        y_cursor = chosen_pad_top
+        for line, lw in zip(chosen_lines, line_widths):
+            x_cursor = (pill_w - lw) * 0.5
+            y_baseline = y_cursor + chosen_top_extent
+            for pos, tok_idx in enumerate(line):
+                tok = tokens[tok_idx]
+                slot_center_x = x_cursor + chosen_widths[tok_idx] * 0.5
+                slot_positions.append((tok_idx, slot_center_x, float(y_baseline), tok))
+                x_cursor += chosen_widths[tok_idx] + (chosen_space if pos < len(line) - 1 else 0.0)
+            y_cursor += chosen_line_h + chosen_line_gap
+
+        base_bg = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
         if not is_outline:
+            bg_draw = ImageDraw.Draw(base_bg)
             radius = min(max(8, int(round(frame_w * 0.022))), pill_h // 2, pill_w // 2)
-            draw.rounded_rectangle(
+            bg_draw.rounded_rectangle(
                 (0, 0, pill_w - 1, pill_h - 1),
                 radius=radius,
                 fill=self.pill_color,
             )
-
-        shadow_dy = max(2, chosen_size // 12)
-        y_cursor = pad_y
-        for line, lw in zip(chosen_lines, line_widths):
-            x_cursor = (pill_w - lw) // 2
-            for pos, tok_idx in enumerate(line):
-                tok = tokens[tok_idx]
-                is_active = tok_idx == active_idx
-                tok_font = chosen_active_font if is_active else chosen_font
-                tok_bbox = draw.textbbox((0, 0), tok, font=tok_font, stroke_width=chosen_stroke)
-                tok_h = max(1, tok_bbox[3] - tok_bbox[1])
-                y_draw = y_cursor + (chosen_line_h - tok_h) // 2 - tok_bbox[1]
-                fill_rgb = self.active_color if is_active else self.text_color
-                if shadow_draw is not None:
+        else:
+            shadow_layer = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
+            shadow_draw = ImageDraw.Draw(shadow_layer)
+            for _tok_idx, cx, y_baseline, tok in slot_positions:
+                if has_anchor:
                     shadow_draw.text(
-                        (x_cursor, y_draw + shadow_dy),
+                        (cx, y_baseline + chosen_shadow_dy),
                         tok,
-                        font=tok_font,
-                        fill=(0, 0, 0, 175),
-                        stroke_width=chosen_stroke,
-                        stroke_fill=(0, 0, 0, 175),
+                        font=chosen_font,
+                        anchor="ms",
+                        fill=(0, 0, 0, 215),
+                        stroke_width=chosen_stroke + chosen_shadow_extra,
+                        stroke_fill=(0, 0, 0, 215),
                     )
+                else:
+                    bbox = shadow_draw.textbbox((0, 0), tok, font=chosen_font, stroke_width=chosen_stroke)
+                    tx = cx - (bbox[2] - bbox[0]) * 0.5 - bbox[0]
+                    ty = y_baseline - chosen_top_extent
+                    shadow_draw.text(
+                        (tx, ty + chosen_shadow_dy),
+                        tok,
+                        font=chosen_font,
+                        fill=(0, 0, 0, 215),
+                        stroke_width=chosen_stroke + chosen_shadow_extra,
+                        stroke_fill=(0, 0, 0, 215),
+                    )
+            base_bg = shadow_layer.filter(ImageFilter.GaussianBlur(radius=chosen_shadow_blur))
+
+        layout: dict[str, Any] = {
+            "safe_top": safe_top,
+            "safe_bottom": safe_bottom,
+            "safe_h": safe_h,
+            "max_pill_w": max_pill_w,
+            "is_outline": is_outline,
+            "font": chosen_font,
+            "active_font": chosen_active_font,
+            "stroke": chosen_stroke,
+            "top_extent": chosen_top_extent,
+            "has_anchor": has_anchor,
+            "pill_w": pill_w,
+            "pill_h": pill_h,
+            "slot_positions": slot_positions,
+            "base_bg": base_bg,
+        }
+        self._chunk_layout_cache[layout_key] = layout
+        while len(self._chunk_layout_cache) > self._max_layout_entries:
+            self._chunk_layout_cache.popitem(last=False)
+        return layout
+
+    def _build_pill(
+        self,
+        frame_w: int,
+        frame_h: int,
+        chunk_idx: int,
+        active_idx: int,
+    ) -> tuple[int, int, np.ndarray, np.ndarray]:
+        layout = self._get_chunk_layout(frame_w, frame_h, chunk_idx)
+        safe_top: int = layout["safe_top"]
+        safe_bottom: int = layout["safe_bottom"]
+        safe_h: int = layout["safe_h"]
+        max_pill_w: int = layout["max_pill_w"]
+        is_outline: bool = layout["is_outline"]
+        chosen_font = layout["font"]
+        chosen_active_font = layout["active_font"]
+        chosen_stroke: int = layout["stroke"]
+        chosen_top_extent: int = layout["top_extent"]
+        has_anchor: bool = layout["has_anchor"]
+        pill_w: int = layout["pill_w"]
+        pill_h: int = layout["pill_h"]
+        slot_positions: list[tuple[int, float, float, str]] = layout["slot_positions"]
+
+        canvas = layout["base_bg"].copy()
+        draw = ImageDraw.Draw(canvas)
+
+        # Draw inactive words first, active word last so its outline sits cleanly on top.
+        ordered_items = [
+            (tok_idx == active_idx, cx, y_baseline, tok)
+            for tok_idx, cx, y_baseline, tok in slot_positions
+        ]
+        ordered_items.sort(key=lambda item: item[0])
+        stroke_fill = (0, 0, 0, 255 if is_outline else 220)
+        for is_active, cx, y_baseline, tok in ordered_items:
+            tok_font = chosen_active_font if is_active else chosen_font
+            fill_rgb = self.active_color if is_active else self.text_color
+            if has_anchor:
                 draw.text(
-                    (x_cursor, y_draw),
+                    (cx, y_baseline),
+                    tok,
+                    font=tok_font,
+                    anchor="ms",
+                    fill=(*fill_rgb, 255),
+                    stroke_width=chosen_stroke,
+                    stroke_fill=stroke_fill,
+                )
+            else:
+                bbox = draw.textbbox((0, 0), tok, font=tok_font, stroke_width=chosen_stroke)
+                tx = cx - (bbox[2] - bbox[0]) * 0.5 - bbox[0]
+                ty = y_baseline - chosen_top_extent
+                draw.text(
+                    (tx, ty),
                     tok,
                     font=tok_font,
                     fill=(*fill_rgb, 255),
                     stroke_width=chosen_stroke,
-                    stroke_fill=(0, 0, 0, 235 if is_outline else 220),
+                    stroke_fill=stroke_fill,
                 )
-                x_cursor += chosen_widths[tok_idx] + (chosen_space if pos < len(line) - 1 else 0)
-            y_cursor += chosen_line_h + chosen_line_gap
-
-        if shadow_layer is not None:
-            blurred_shadow = shadow_layer.filter(
-                ImageFilter.GaussianBlur(radius=max(2, chosen_size // 16))
-            )
-            canvas = Image.alpha_composite(blurred_shadow, canvas)
 
         # Guarantee strict compliance with width <= 84% and vertical safe zone 76%–86%
         if pill_w > max_pill_w or pill_h > safe_h:
@@ -509,9 +746,9 @@ class CaptionRenderer:
         y_center = (safe_top + safe_bottom) // 2
         y0 = max(safe_top, min(safe_bottom - pill_h, y_center - pill_h // 2))
 
-        arr = np.asarray(canvas, dtype=np.float32)
-        rgb = arr[:, :, :3]
-        alpha = arr[:, :, 3:4] / 255.0
+        arr = np.asarray(canvas, dtype=np.uint8)
+        rgb = np.ascontiguousarray(arr[:, :, :3], dtype=np.uint8)
+        alpha = np.ascontiguousarray(arr[:, :, 3:4], dtype=np.uint8)
         return x0, y0, rgb, alpha
 
     def stamp(
@@ -540,23 +777,40 @@ class CaptionRenderer:
         if cached is None:
             cached = self._build_pill(frame_w, frame_h, chunk_idx, active_idx)
             self._pill_cache[cache_key] = cached
+            a16 = cached[3].astype(np.uint16)
+            self._blend_cache[cache_key] = (
+                255 - a16,
+                cached[2].astype(np.uint16) * a16 + 128,
+            )
             while len(self._pill_cache) > self._max_cache_entries:
-                self._pill_cache.popitem(last=False)
+                evicted_key, _ = self._pill_cache.popitem(last=False)
+                self._blend_cache.pop(evicted_key, None)
         else:
             self._pill_cache.move_to_end(cache_key)
 
-        x0, y0, rgb, alpha = cached
-        pill_h, pill_w = alpha.shape[:2]
+        x0, y0, rgb_u8, alpha_u8 = cached
+        blend_entry = self._blend_cache.get(cache_key)
+        if blend_entry is None:
+            a16 = alpha_u8.astype(np.uint16)
+            blend_entry = (255 - a16, rgb_u8.astype(np.uint16) * a16 + 128)
+            self._blend_cache[cache_key] = blend_entry
+        inv_a16, premul16 = blend_entry
+
+        pill_h, pill_w = alpha_u8.shape[:2]
         x1 = min(frame_w, x0 + pill_w)
         y1 = min(frame_h, y0 + pill_h)
         if x1 <= x0 or y1 <= y0:
             return frame_rgb
 
         out = frame_rgb if in_place else frame_rgb.copy()
-        eff_alpha = alpha[: y1 - y0, : x1 - x0] * fade
-        pill_rgb = rgb[: y1 - y0, : x1 - x0]
-
-        roi = out[y0:y1, x0:x1, :3].astype(np.float32)
-        blended = roi * (1.0 - eff_alpha) + pill_rgb * eff_alpha
-        out[y0:y1, x0:x1, :3] = np.clip(blended, 0.0, 255.0).astype(np.uint8)
+        h = y1 - y0
+        w = x1 - x0
+        roi = out[y0:y1, x0:x1, :3].astype(np.uint16)
+        if fade >= 0.999:
+            t = roi * inv_a16[:h, :w] + premul16[:h, :w]
+        else:
+            fade_u16 = int(round(fade * 256.0))
+            eff_a = (alpha_u8[:h, :w].astype(np.uint16) * fade_u16 + 128) >> 8
+            t = roi * (255 - eff_a) + rgb_u8[:h, :w].astype(np.uint16) * eff_a + 128
+        out[y0:y1, x0:x1, :3] = ((t + (t >> 8)) >> 8).astype(np.uint8)
         return out

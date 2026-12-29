@@ -45,8 +45,10 @@ def _write_beat_sheet(path: Path, chapter_id: str, text: str = "Smoke test line.
 
 
 def test_encoder_qsv_probe_fallback_to_x264(monkeypatch):
+    monkeypatch.setattr("manhwa_recap.encoder._try_nvenc_one_frame", lambda: False)
     monkeypatch.setattr("manhwa_recap.encoder._try_qsv_one_frame", lambda: False)
     assert probe_h264_encoder("auto") == "libx264"
+    assert probe_h264_encoder("nvenc") == "libx264"
     assert probe_h264_encoder("qsv") == "libx264"
     assert probe_h264_encoder("x264") == "libx264"
 
@@ -58,11 +60,64 @@ def test_encoder_qsv_probe_caches_when_available(monkeypatch):
         calls["n"] += 1
         return True
 
+    monkeypatch.setattr("manhwa_recap.encoder._try_nvenc_one_frame", lambda: False)
     monkeypatch.setattr("manhwa_recap.encoder._try_qsv_one_frame", fake_probe)
     assert probe_h264_encoder("auto") == "h264_qsv"
     assert probe_h264_encoder("qsv") == "h264_qsv"
     assert probe_h264_encoder("x264") == "libx264"
     assert calls["n"] == 1
+
+
+def test_encoder_nvenc_preferred_in_auto_and_qsv_skips_nvenc(monkeypatch):
+    nvenc_calls = {"n": 0}
+    qsv_calls = {"n": 0}
+
+    def fake_nvenc() -> bool:
+        nvenc_calls["n"] += 1
+        return True
+
+    def fake_qsv() -> bool:
+        qsv_calls["n"] += 1
+        return True
+
+    monkeypatch.setattr("manhwa_recap.encoder._try_nvenc_one_frame", fake_nvenc)
+    monkeypatch.setattr("manhwa_recap.encoder._try_qsv_one_frame", fake_qsv)
+    assert probe_h264_encoder("auto") == "h264_nvenc"
+    assert probe_h264_encoder("nvenc") == "h264_nvenc"
+    assert nvenc_calls["n"] == 1
+    assert qsv_calls["n"] == 0
+    # Explicit qsv bypasses nvenc
+    assert probe_h264_encoder("qsv") == "h264_qsv"
+    assert qsv_calls["n"] == 1
+    assert nvenc_calls["n"] == 1
+
+
+def test_streaming_video_writer_accepts_rgba_sync_and_async(tmp_path: Path):
+    for async_mode in (False, True):
+        out = tmp_path / f"rgba_{'async' if async_mode else 'sync'}.mp4"
+        with StreamingVideoWriter(
+            out, 360, 640, fps=24, codec="libx264", fast=True, async_encode=async_mode, queue_size=4
+        ) as w:
+            for i in range(12):
+                frame = np.full((640, 360, 4), (40 + i * 10, 90, 180, 255), dtype=np.uint8)
+                w.write_frame(frame)
+            assert w.frame_count == 12
+        assert out.is_file() and verify_segment_file(out, min_frames=12) is True
+
+
+def test_cli_encoder_nvenc_argument(tmp_path: Path, monkeypatch):
+    ch = tmp_path / "ch01"
+    ch.mkdir()
+    captured: list[RenderConfig] = []
+
+    def fake_run(cfg: RenderConfig, progress_cb=None):
+        captured.append(cfg)
+        return tmp_path / "out.mp4"
+
+    monkeypatch.setattr("manhwa_recap.cli.run_pipeline", fake_run)
+    assert cli_main(["render", str(ch), "--encoder", "nvenc"]) == 0
+    assert len(captured) == 1
+    assert captured[0].encoder == "nvenc"
 
 
 def test_resume_rebuilds_corrupt_segment_only(tmp_path: Path):
@@ -676,6 +731,114 @@ def test_cli_bgm_db_argument(tmp_path: Path, monkeypatch):
     assert captured[0].bgm_volume_db == pytest.approx(-21.0)
     assert captured[0].voice_speed == pytest.approx(1.2)
     assert captured[0].max_panel_s == pytest.approx(2.5)
+
+
+def test_eta_tracker_frame_rate_and_warmup():
+    from manhwa_recap.pipeline import _EtaTracker
+
+    tracker = _EtaTracker(total_chapters=4)
+    # Insufficient warmup time/frames returns None
+    assert tracker.estimate_eta_s(1, 3, ch_written=6, ch_total_frames=240) is None
+
+    # Steady 20 fps rendering: 200 frames over 10s
+    tracker.record_group(100, 5.0)
+    tracker.record_group(100, 5.0)
+    eta_ch1 = tracker.estimate_eta_s(1, 3, ch_written=200, ch_total_frames=400)
+    assert eta_ch1 is not None
+    # Remaining: (200 + 3 * 400) = 1400 frames @ 20 fps = 70s + 4% mux (~3.2s)
+    assert 65.0 <= eta_ch1 <= 85.0
+
+    # Complete chapter 1 and verify ETA decreases as progress advances
+    tracker.record_chapter_done(400)
+    tracker.record_group(200, 10.0)
+    eta_ch2 = tracker.estimate_eta_s(2, 2, ch_written=100, ch_total_frames=400)
+    assert eta_ch2 is not None and eta_ch2 < eta_ch1
+
+
+def test_streaming_video_writer_async_encode_and_abort(tmp_path: Path):
+    out = tmp_path / "async_ok.mp4"
+    with StreamingVideoWriter(out, 360, 640, fps=24, codec="libx264", fast=True, async_encode=True, queue_size=4) as w:
+        for i in range(18):
+            frame = np.full((640, 360, 3), (i * 10 % 255, 80, 120), dtype=np.uint8)
+            w.write_frame(frame)
+        assert w.frame_count == 18
+    assert out.is_file()
+    assert not out.with_suffix(".mp4.tmp").exists()
+    assert verify_segment_file(out, min_frames=18) is True
+
+    aborted = tmp_path / "async_aborted.mp4"
+    writer = StreamingVideoWriter(aborted, 360, 640, fps=24, codec="libx264", fast=True, async_encode=True, queue_size=2)
+    for _ in range(4):
+        writer.write_frame(np.zeros((640, 360, 3), dtype=np.uint8))
+    writer.abort()
+    assert not aborted.exists()
+    assert not aborted.with_suffix(".mp4.tmp").exists()
+
+
+def test_pipeline_reuses_renderer_and_prefetches_next_chapter(tmp_path: Path, monkeypatch):
+    import manhwa_recap.pipeline as pipe_mod
+
+    series = tmp_path / "series"
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for ch_name, color in (("ch01", (180, 90, 60)), ("ch02", (60, 160, 210))):
+        ch_dir = series / ch_name
+        ch_dir.mkdir(parents=True)
+        _write_synthetic_panel(ch_dir / "001.png", color_bgr=color)
+        _write_beat_sheet(scripts / f"{ch_name}.json", ch_name, text=f"Line for {ch_name}.")
+
+    renderer_creations = {"n": 0}
+    ch1_render_started = threading.Event()
+    ch2_synth_during_ch1_render = {"overlap": False}
+    real_create_renderer = pipe_mod.create_renderer
+
+    def tracking_create_renderer(*args, **kwargs):
+        renderer_creations["n"] += 1
+        r = real_create_renderer(*args, **kwargs)
+        orig_render = r.render_panel_frame
+
+        def wrapped_render(*ra, **rk):
+            ch1_render_started.set()
+            import time as _time
+
+            _time.sleep(0.01)
+            return orig_render(*ra, **rk)
+
+        r.render_panel_frame = wrapped_render
+        return r
+
+    def fake_synth(beat_sheet, *a, **k):
+        if beat_sheet.chapter_id == "ch02":
+            if ch1_render_started.wait(timeout=2.0):
+                ch2_synth_during_ch1_render["overlap"] = True
+        return [
+            SynthesizedBeat(
+                beat_id=beat_sheet.beats[0].id,
+                audio_path=tmp_path / f"{beat_sheet.chapter_id}.wav",
+                pcm=np.zeros((2, 44100), dtype=np.float32),
+                duration_s=1.0,
+                words=[],
+            )
+        ]
+
+    monkeypatch.setattr("manhwa_recap.pipeline.create_renderer", tracking_create_renderer)
+    monkeypatch.setattr("manhwa_recap.pipeline.synthesize_chapter", fake_synth)
+
+    out_mp4 = tmp_path / "prefetch_joined.mp4"
+    cfg = RenderConfig(
+        source=str(series),
+        output=str(out_mp4),
+        work_dir=str(tmp_path / "work"),
+        mode="recap",
+        fast=True,
+        script_path=str(scripts),
+        encoder="x264",
+        renderer="cpu",
+    )
+    result = run_pipeline(cfg)
+    assert result.is_file() and verify_segment_file(result)
+    assert renderer_creations["n"] == 1
+    assert ch2_synth_during_ch1_render["overlap"] is True
 
 
 
