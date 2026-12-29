@@ -60,6 +60,17 @@ def test_group_stacked_short_panels_same_beat_only():
     ]
     assert group_stacked_short_panels([]) == []
 
+    # Dynamic sub-cuts of the same short_wide panel must NOT stack together
+    subcuts = [
+        _seg("b01", "p01", 800, 500),
+        _seg("b01", "p01", 800, 500),
+        _seg("b01", "p02", 800, 500),
+    ]
+    assert [[s.panel_id for s in g] for g in group_stacked_short_panels(subcuts)] == [
+        ["p01"],
+        ["p01", "p02"],
+    ]
+
 
 def test_pan_speed_capped_at_380px_per_sec_at_1080w():
     y0, y1 = capped_pan_travel(panel_h=4000, view_h=1920, dur_s=2.0, out_w=1080)

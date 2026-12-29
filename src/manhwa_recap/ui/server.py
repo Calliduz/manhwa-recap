@@ -38,6 +38,7 @@ from manhwa_recap.config import (
     save_series_profile,
 )
 from manhwa_recap.director import (
+    AI_STUDIO_VOICE_STYLE_PROMPT,
     _extract_json_text,
     build_readable_script,
     chunk_readable_script,
@@ -104,6 +105,9 @@ class RenderRequest(BaseModel):
     script_path: str | None = None
     audio_path: str | None = None
     bgm_path: str | None = None
+    bgm_volume_db: float = Field(default=-21.0, ge=-60.0, le=-12.0)
+    voice_speed: float = Field(default=1.0, ge=0.75, le=1.50)
+    max_panel_s: float = Field(default=3.0, ge=0.0, le=10.0)
     pronunciations_path: str | None = None
     pronunciations: dict[str, str] | None = None
     tts_provider: Literal["edge", "elevenlabs", "fish", "kokoro"] = "edge"
@@ -131,6 +135,8 @@ class SeriesProfileRequest(BaseModel):
     pronunciations: dict[str, str] | None = None
     bgm_path: str | None = None
     bgm_label: str | None = None
+    bgm_volume_db: float = Field(default=-21.0, ge=-60.0, le=-12.0)
+    voice_speed: float = Field(default=1.0, ge=0.75, le=1.50)
     tts_provider: Literal["edge", "elevenlabs", "fish", "kokoro"] = "edge"
     tts_voice: str | None = None
     tts_model: str | None = None
@@ -206,7 +212,7 @@ class JoinAudioRequest(BaseModel):
     """JSON payload accepted by ``POST /api/join-audio``."""
 
     audio_paths: list[str]
-    gap_s: float = Field(default=0.25, ge=0.0, le=3.0)
+    gap_s: float = Field(default=0.10, ge=0.0, le=3.0)
 
 
 class EstimateScriptRequest(BaseModel):
@@ -837,10 +843,11 @@ def create_app() -> FastAPI:
         output_override: str | None = None,
     ) -> RenderConfig:
         source_list = [s.strip() for s in (req.sources or []) if s and s.strip()]
+        is_combined_batch = len(source_list) >= 2
         source_id = req.source_id or None
         resolved_output = output_override or req.output or None
 
-        if len(source_list) >= 2:
+        if is_combined_batch:
             batch_dir = (_upload_root() / f"batch_{job_id}").resolve()
             batch_dir.mkdir(parents=True, exist_ok=True)
             for idx, src_item in enumerate(source_list, start=1):
@@ -867,7 +874,33 @@ def create_app() -> FastAPI:
         if not source:
             raise HTTPException(status_code=400, detail="Source path or URI is required.")
 
-        if not resolved_output:
+        if resolved_output:
+            try:
+                out_p = Path(resolved_output).expanduser().resolve()
+                if out_p.is_dir() or out_p.suffix == "":
+                    if is_combined_batch:
+                        raw_lbl = (req.label or "").strip() or f"combined_{len(source_list)}ch_{job_id}"
+                        clean_stem = _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-") or f"combined_{job_id}"
+                    else:
+                        clean_stem = ""
+                        try:
+                            src_p = Path(source).expanduser().resolve()
+                            if src_p.exists():
+                                upload_root = _upload_root()
+                                stem_raw = (src_p.stem if src_p.is_file() else src_p.name) or "chapter"
+                                in_uploads = (
+                                    src_p.parent == upload_root or upload_root in src_p.parents
+                                )
+                                clean_stem = _clean_upload_stem(stem_raw) if in_uploads else stem_raw
+                        except OSError:
+                            clean_stem = ""
+                        if not clean_stem:
+                            raw_lbl = (req.label or "").strip()
+                            clean_stem = _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-") or "chapter"
+                    resolved_output = str((out_p / f"{clean_stem}_9x16.mp4").resolve())
+            except OSError:
+                pass
+        else:
             try:
                 src_p = Path(source).expanduser().resolve()
                 upload_root = _upload_root()
@@ -901,6 +934,9 @@ def create_app() -> FastAPI:
             script_path=req.script_path or None,
             audio_path=req.audio_path or None,
             bgm_path=req.bgm_path or None,
+            bgm_volume_db=req.bgm_volume_db,
+            voice_speed=req.voice_speed,
+            max_panel_s=req.max_panel_s,
             pronunciations_path=pron_path or None,
             tts_provider=req.tts_provider,
             tts_voice=req.tts_voice or None,
@@ -1209,7 +1245,12 @@ def create_app() -> FastAPI:
                 ch_dir = resolved.fetch_chapter(ch, out_dir / "raw" / slug)
                 sliced_dir = out_dir / slug
                 manifest = slice_chapter(ch_dir, sliced_dir, chapter_id=ch.id)
-                prompt_path = export_director_prompt(manifest, sliced_dir, series_context=series_ctx)
+                prompt_path = export_director_prompt(
+                    manifest,
+                    sliced_dir,
+                    series_context=series_ctx,
+                    sheets_dir=sliced_dir / "sheets",
+                )
                 prompt_text = prompt_path.read_text(encoding="utf-8")
             except Exception as exc:
                 raise HTTPException(
@@ -1286,6 +1327,7 @@ def create_app() -> FastAPI:
                         batch_index=b_idx,
                         batch_total=batch_total,
                         flat_sheet_names=flat_sheet_names,
+                        sheets_dir=batch_sheets_dir,
                     )
                 else:
                     solo_slug, solo_manifest = slice_pairs[0]
@@ -1308,6 +1350,7 @@ def create_app() -> FastAPI:
                         series_context=series_ctx,
                         sheet_refs=[f"sheets/{n}" for n in flat_sheet_names[solo_slug]],
                         batch_note=solo_note,
+                        sheets_dir=batch_sheets_dir,
                     )
 
                 b_prompt_text = b_prompt_path.read_text(encoding="utf-8")
@@ -1403,6 +1446,7 @@ def create_app() -> FastAPI:
             "estimate": est,
             "readable_script": readable_script,
             "vo_chunks": vo_chunks,
+            "ai_studio_style_prompt": AI_STUDIO_VOICE_STYLE_PROMPT,
         }
 
     @app.post("/api/join-audio")
@@ -1492,6 +1536,7 @@ def create_app() -> FastAPI:
             "estimate": est,
             "readable_script": readable_script,
             "vo_chunks": vo_chunks,
+            "ai_studio_style_prompt": AI_STUDIO_VOICE_STYLE_PROMPT,
         }
 
     @app.post("/api/render", status_code=202)
@@ -1540,7 +1585,31 @@ def create_app() -> FastAPI:
                     )
                 else:
                     cand = Path(out_override).expanduser().resolve()
-                    if cand in used_outputs:
+                    if cand.is_dir() or cand.suffix == "":
+                        clean_stem = ""
+                        try:
+                            src_p = Path(src).expanduser()
+                            upload_root = _upload_root()
+                            if src_p.exists():
+                                sr_p = src_p.resolve()
+                                in_uploads = (
+                                    sr_p.parent == upload_root or upload_root in sr_p.parents
+                                )
+                                stem_raw = src_p.stem if src_p.is_file() else src_p.name
+                                clean_stem = (
+                                    _clean_upload_stem(stem_raw)
+                                    if in_uploads
+                                    else (stem_raw or "chapter")
+                                )
+                        except OSError:
+                            clean_stem = ""
+                        if not clean_stem:
+                            raw_lbl = (item.label or "").strip()
+                            clean_stem = _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-") or "chapter"
+                        out_override = str(
+                            _unique_output_path(cand, f"{clean_stem}_9x16", used_outputs)
+                        )
+                    elif cand in used_outputs:
                         out_override = str(_unique_output_path(cand.parent, cand.stem, used_outputs))
                     else:
                         used_outputs.add(cand)

@@ -26,6 +26,13 @@ _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([,.;:!?])")
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
 
+AI_STUDIO_VOICE_STYLE_PROMPT = (
+    "Read aloud as an energetic, fast-paced YouTube manhwa recap narrator. "
+    "Keep a brisk, punchy rhythm (~1.15x normal speed) with minimal pauses between sentences, "
+    "sharp urgency on the opening hook and fight scenes, and a crisp drop in tone on major reveals. "
+    "Never drag out sentences or sound slow."
+)
+
 
 def _read_pronunciations_file(path: Path) -> dict[str, str]:
     if not path.exists():
@@ -190,17 +197,22 @@ def validate_beat_sheet(beat_sheet: BeatSheet, manifest: PanelManifest) -> list[
         skipped.add(pid)
 
     seen_in_beats: dict[str, str] = {}
+    hook_seen: set[str] = set()
     last_index = -1
     last_panel_id = ""
 
-    for beat in beat_sheet.beats:
+    for beat_idx, beat in enumerate(beat_sheet.beats):
         beat_panel_set = set(beat.panels)
+        is_opening_hook = beat_idx == 0 and bool(beat.is_hook)
         for pid in beat.panels:
             if pid not in order_index:
                 errors.append(f"Unknown panel ID '{pid}' in beat '{beat.id}'.")
                 continue
             if pid in skipped:
                 errors.append(f"Panel '{pid}' in beat '{beat.id}' is also listed in skip_panels.")
+            if is_opening_hook:
+                hook_seen.add(pid)
+                continue
             if pid in seen_in_beats:
                 errors.append(
                     f"Duplicate panel ID '{pid}' in beat '{beat.id}' "
@@ -229,7 +241,7 @@ def validate_beat_sheet(beat_sheet: BeatSheet, manifest: PanelManifest) -> list[
                 )
 
     for panel in manifest.panels:
-        if panel.id not in seen_in_beats and panel.id not in skipped:
+        if panel.id not in seen_in_beats and panel.id not in hook_seen and panel.id not in skipped:
             errors.append(f"Missing panel ID from beats and skip_panels: {panel.id}")
 
     return errors
@@ -253,6 +265,7 @@ def _schema_guide() -> str:
         '      "panels": ["001_01", "001_02"],\n'
         '      "text": "Engaging spoken recap narration (optional inline tags like [whispering], [pause]).",\n'
         f'      "mood": "{moods}",\n'
+        '      "is_hook": false,  // set true ONLY on Beat 1 opening hook (flash-forward panel allowed)\n'
         f'      "camera": null | "{cameras}",\n'
         f'      "vfx": "{vfx}",\n'
         f'      "sfx": [],  // optional subset of: {sfx}\n'
@@ -268,7 +281,8 @@ def _format_panel_list(panels: list[PanelInfo]) -> str:
     lines: list[str] = []
     for panel in panels:
         card_tag = " [card]" if panel.is_card else ""
-        lines.append(f"- {panel.id} ({panel.width}x{panel.height}){card_tag}")
+        bubble_tag = " [bubble-only: put in skip_panels]" if panel.is_bubble_only else ""
+        lines.append(f"- {panel.id} ({panel.width}x{panel.height}){card_tag}{bubble_tag}")
     return "\n".join(lines)
 
 
@@ -279,6 +293,7 @@ def _build_prompt_body(
     series_context: str,
     prev_recap: str,
     sheet_refs: list[str] | None = None,
+    sheets_dir: Path | str | None = None,
     batch_note: str = "",
     validation_errors: list[str] | None = None,
 ) -> str:
@@ -292,7 +307,14 @@ def _build_prompt_body(
 
     if sheet_refs is not None:
         sheet_block = "\n".join(f"- {ref}" for ref in sheet_refs) if sheet_refs else "(no sheets)"
-        sections.append(f"Contact sheets (attach these images in order):\n{sheet_block}")
+        if sheets_dir is not None:
+            resolved_dir = Path(sheets_dir).resolve()
+            sections.append(
+                f"Contact sheets folder (local path): {resolved_dir}\n"
+                f"Contact sheets (attach these images in order):\n{sheet_block}"
+            )
+        else:
+            sections.append(f"Contact sheets (attach these images in order):\n{sheet_block}")
 
     if series_context.strip():
         sections.append(f"Series context & character glossary:\n{series_context.strip()}")
@@ -313,11 +335,14 @@ def _build_prompt_body(
 
     sections.append(
         "Rules:\n"
-        "- Cover EVERY panel ID above once, strictly in reading order.\n"
+        "- Cover EVERY panel ID above once, strictly in reading order (except Beat 1 when `is_hook: true`, which may flash-forward to 1-2 peak action/character/reveal panels before Beat 2 starts chronologically).\n"
         "- Put blank/credit/watermark panels in `skip_panels`.\n"
+        "- No single-bubble / text-only panels: NEVER show a standalone speech-bubble, narration-box, or text-only panel on screen. Put EVERY panel marked `[bubble-only]` AND any other panel showing only a speech bubble/text box without a character, face, or scene artwork into `skip_panels`. Still read its text and weave the dialogue into narration over the surrounding character/art panels.\n"
         "- If an ultra-tall panel appears split across preview tiles labeled `(1/2)`, `(2/2)`, treat them as one single panel ID.\n"
-        "- Retention & pacing: open Beat 1 with an immediate 3-second high-stakes hook (NEVER start with \"In this chapter...\" or slow exposition).\n"
-        "- Match rhythm to mood: crisp short clauses (4-8 words) during `action` fights; brief dramatic `[pause]` before major `reveal` panels; let wide impact reveals breathe.\n"
+        "- Mandatory Opening Hook: Beat 1 MUST ALWAYS be a 1-3 second cold-open hook (`\"is_hook\": true`, 5-10 words max, 3-second retention grab). NEVER open with \"In this chapter...\", \"Welcome back...\", chapter banners, title cards, credits, or slow establishing sky/scenery. If the first chronological panels are slow exposition, pull 1-2 high-impact action/character/reveal panels from later in the chapter into Beat 1 (`\"is_hook\": true`, `camera: \"punch_in\"`, `sfx: [\"whoosh\"]` or `[\"impact\"]`), then cut into chronological story panels starting at Beat 2 (the teased panel can still appear in its normal chronological spot).\n"
+        "- Fast Storytelling & 1-3s Panel Rule: keep every panel on screen for 1-3 seconds (~4-9 spoken words per panel at brisk recap pace). Write tight, punchy active-voice sentences; summarize dialogue instead of reciting slow back-and-forth line by line; cut filler.\n"
+        "- NEVER put a long 15-30 word monologue on a single panel — split narration across 2-4 sequential art panels or condense ruthlessly.\n"
+        "- Match rhythm to mood: crisp short clauses (4-8 words) during `action` fights; keep `[pause]` rare (max 1-2 major reveals per chapter).\n"
         "- End the chapter on a sharp cliffhanger or lingering tension hook that pulls viewers into the next chapter.\n"
         "- Keep narration faithful to the artwork and speech bubbles, with smooth transitions.\n"
         "- Sound effects: leave `sfx` empty (`[]`) on most beats. Only use `impact` or `slash` sparingly for major/important moments (heavy hits, weapon clashes, dramatic reveals). Use `whoosh` for crisp scene/panel transitions where appropriate.\n"
@@ -342,21 +367,31 @@ def export_director_prompt(
     prev_recap: str = "",
     sheet_refs: list[str] | None = None,
     batch_note: str = "",
+    sheets_dir: Path | None = None,
 ) -> Path:
-    """Write ``director_prompt.txt`` referencing ``sheets/sheet_XX.jpg`` for manual web chats."""
+    """Write ``director_prompt.txt`` referencing ``sheets/sheet_XX.jpg`` and absolute local paths."""
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    resolved_refs = (
+    resolved_sheets_dir = (
+        Path(sheets_dir) if sheets_dir is not None else (target_dir / "sheets")
+    ).resolve()
+    raw_refs = (
         list(sheet_refs)
         if sheet_refs is not None
         else [f"sheets/{Path(sheet).name}" for sheet in manifest.sheets]
     )
+    resolved_refs: list[str] = []
+    for rel_ref in raw_refs:
+        candidate = (target_dir / rel_ref).resolve()
+        abs_sheet = candidate if candidate.exists() else (resolved_sheets_dir / Path(rel_ref).name).resolve()
+        resolved_refs.append(f"{rel_ref} ({abs_sheet})")
     prompt_text = _build_prompt_body(
         chapter_id=manifest.chapter_id,
         panels=manifest.panels,
         series_context=series_context,
         prev_recap=prev_recap,
         sheet_refs=resolved_refs,
+        sheets_dir=resolved_sheets_dir,
         batch_note=batch_note,
     )
     prompt_path = target_dir / "director_prompt.txt"
@@ -371,6 +406,7 @@ def export_combined_director_prompt(
     batch_index: int | None = None,
     batch_total: int | None = None,
     flat_sheet_names: dict[str, list[str]] | None = None,
+    sheets_dir: Path | None = None,
 ) -> Path:
     """Write ``combined_director_prompt.txt`` covering multiple chapters as a JSON array."""
     target_dir = Path(out_dir)
@@ -387,17 +423,26 @@ def export_combined_director_prompt(
         )
         if batch_index == 1:
             sections.append(
-                "Continuity note: Open Beat 1 with an immediate 3-second high-stakes hook, "
+                "Continuity note: Open Beat 1 of Chapter 1 with an immediate 3-second cold-open hook "
+                "(`\"is_hook\": true`, 5-10 words max; flash-forward action/character panel allowed), "
                 "and end the final chapter's `chapter_recap` with a concise cumulative summary "
                 "so Batch 2 can continue seamlessly."
             )
         else:
             sections.append(
                 f"Continuity note: This continues directly from Batch {batch_index - 1} in the "
-                "same single-video recap. Continue seamlessly from the previous batch's final "
-                "`chapter_recap` without re-introducing the story from scratch. (If starting a "
-                "fresh chat, paste the previous batch's final `chapter_recap` right below.)"
+                "same single-video recap. Set `\"is_hook\": false` on Beat 1. Continue seamlessly "
+                "from the previous batch's final `chapter_recap` without re-introducing the story "
+                "from scratch. (If starting a fresh chat, paste the previous batch's final "
+                "`chapter_recap` right below.)"
             )
+
+    batch_sheets_dir: Path | None = None
+    if flat_sheet_names is not None:
+        batch_sheets_dir = (
+            Path(sheets_dir) if sheets_dir is not None else (target_dir / "sheets")
+        ).resolve()
+        sections.append(f"Contact sheets folder (local path): {batch_sheets_dir}")
 
     if series_context.strip():
         sections.append(f"Series context & character glossary:\n{series_context.strip()}")
@@ -410,11 +455,13 @@ def export_combined_director_prompt(
     sections.append(
         "Rules:\n"
         "- Maintain rolling continuity across chapters via `chapter_recap` and natural transitions.\n"
-        "- Cover EVERY panel ID in each chapter once, strictly in reading order.\n"
+        "- Cover EVERY panel ID in each chapter once, strictly in reading order (except Beat 1 of the opening chapter when `is_hook: true`, which may flash-forward to 1-2 peak action/character/reveal panels).\n"
         "- Put blank/credit/watermark panels in `skip_panels`.\n"
+        "- No single-bubble / text-only panels: NEVER show a standalone speech-bubble, narration-box, or text-only panel on screen. Put EVERY panel marked `[bubble-only]` AND any other panel showing only a speech bubble/text box without a character, face, or scene artwork into `skip_panels`. Still read its text and weave the dialogue into narration over the surrounding character/art panels.\n"
         "- If an ultra-tall panel appears split across preview tiles labeled `(1/2)`, `(2/2)`, treat them as one single panel ID.\n"
-        "- Retention & pacing: open Beat 1 with an immediate 3-second high-stakes hook (NEVER start with \"In this chapter...\" or slow exposition).\n"
-        "- Match rhythm to mood: crisp short clauses (4-8 words) during `action` fights; brief dramatic `[pause]` before major `reveal` panels; end each chapter on a sharp cliffhanger hook.\n"
+        "- Mandatory Opening Hook (first chapter of video / Batch 1): Beat 1 MUST ALWAYS be a 1-3 second cold-open hook (`\"is_hook\": true`, 5-10 words max, 3-second retention grab). NEVER open with \"In this chapter...\", \"Welcome back...\", chapter banners, title cards, credits, or slow establishing sky/scenery. Pull 1-2 high-impact action/character/reveal panels from later in the chapter if the opening panels are slow exposition, then cut into chronological panels starting at Beat 2. For Batch 2+, set `\"is_hook\": false` and continue seamlessly.\n"
+        "- Fast Storytelling & 1-3s Panel Rule: keep every panel on screen for 1-3 seconds (~4-9 spoken words per panel at brisk recap pace). Write tight, punchy active-voice sentences; summarize dialogue instead of reciting slow back-and-forth line by line; cut filler. NEVER put a 15-30 word monologue on a single panel.\n"
+        "- Match rhythm to mood: crisp short clauses (4-8 words) during `action` fights; keep `[pause]` rare (max 1-2 major reveals per chapter); end each chapter on a sharp cliffhanger hook.\n"
         "- Keep narration faithful to the artwork and speech bubbles.\n"
         "- Sound effects: leave `sfx` empty (`[]`) on most beats. Only use `impact` or `slash` sparingly for major/important moments (heavy hits, weapon clashes, dramatic reveals). Use `whoosh` for crisp scene/panel transitions where appropriate.\n"
         "- Add phonetic entries to `pronunciations` for tricky character/place names if helpful."
@@ -422,13 +469,28 @@ def export_combined_director_prompt(
 
     for idx, (slug, manifest) in enumerate(manifests, start=1):
         if flat_sheet_names and slug in flat_sheet_names:
-            sheet_refs = [f"sheets/{name}" for name in flat_sheet_names[slug]]
+            base_dir = (
+                batch_sheets_dir
+                if batch_sheets_dir is not None
+                else (target_dir / "sheets").resolve()
+            )
+            sheet_refs = [
+                f"sheets/{name} ({(base_dir / name).resolve()})"
+                for name in flat_sheet_names[slug]
+            ]
+            chapter_folder_line = ""
         else:
-            sheet_refs = [f"{slug}/sheets/{Path(sheet).name}" for sheet in manifest.sheets]
+            chapter_sheets_dir = (target_dir / slug / "sheets").resolve()
+            sheet_refs = [
+                f"{slug}/sheets/{Path(sheet).name} ({(chapter_sheets_dir / Path(sheet).name).resolve()})"
+                for sheet in manifest.sheets
+            ]
+            chapter_folder_line = f"Contact sheets folder (local path): {chapter_sheets_dir}\n"
         sheet_block = "\n".join(f"  - {ref}" for ref in sheet_refs) if sheet_refs else "  (no sheets)"
         panel_lines = "\n".join(f"  {_format_panel_list([p])}" for p in manifest.panels)
         sections.append(
             f"### Chapter {idx}: {manifest.chapter_id}\n"
+            f"{chapter_folder_line}"
             f"Contact sheets:\n{sheet_block}\n"
             f"Panels in reading order ({len(manifest.panels)}):\n{panel_lines}"
         )
@@ -606,6 +668,7 @@ def direct_with_gemini(
 
 
 __all__ = [
+    "AI_STUDIO_VOICE_STYLE_PROMPT",
     "load_pronunciations",
     "apply_pronunciations",
     "strip_tone_tags",

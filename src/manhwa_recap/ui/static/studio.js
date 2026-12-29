@@ -331,6 +331,9 @@
         uploadedBgmPath: state.uploadedBgmPath,
         bgmLabel: el("bgm-label").textContent,
         bgmTone: el("bgm-label").dataset.tone || "",
+        bgmVolumeDb: el("bgm-volume-db").value,
+        bgmMuted: el("opt-bgm-mute").checked,
+        voiceSpeed: el("voice-speed").value,
         ttsProvider: el("tts-provider").value,
         ttsVoice: el("tts-voice").value,
         ttsModel: el("tts-model").value,
@@ -393,6 +396,11 @@
         el("bgm-label").textContent = snap.bgmLabel || "Auto mood-reactive bed";
         el("bgm-label").dataset.tone = snap.bgmTone || "";
         el("bgm-clear-btn").hidden = !state.uploadedBgmPath;
+        el("bgm-volume-db").value = snap.bgmVolumeDb ?? "-21";
+        el("opt-bgm-mute").checked = Boolean(snap.bgmMuted);
+        el("voice-speed").value = snap.voiceSpeed ?? "1.00";
+        syncVoiceSpeedUI();
+        syncBgmLevelUI();
 
         if (snap.ttsProvider) el("tts-provider").value = snap.ttsProvider;
         if (snap.ttsModel) el("tts-model").value = snap.ttsModel;
@@ -1650,6 +1658,9 @@
         state.scriptEstimate = data.estimate || null;
         state.readableScript = data.readable_script || "";
         state.voChunks = data.vo_chunks || [];
+        if (data.ai_studio_style_prompt) {
+          el("ai-studio-style-prompt").value = data.ai_studio_style_prompt;
+        }
         syncReadableScriptBox();
         syncScriptProgressUI();
         updateElevenLabsEstimate();
@@ -1724,6 +1735,9 @@
           state.scriptEstimate = estData.estimate || null;
           state.readableScript = estData.readable_script || "";
           state.voChunks = estData.vo_chunks || [];
+          if (estData.ai_studio_style_prompt) {
+            el("ai-studio-style-prompt").value = estData.ai_studio_style_prompt;
+          }
           syncReadableScriptBox();
           syncScriptProgressUI();
           updateElevenLabsEstimate();
@@ -1815,7 +1829,7 @@
         const res = await fetch("/api/join-audio", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ audio_paths: state.byoAudioParts.map((p) => p.path), gap_s: 0.25 }),
+          body: JSON.stringify({ audio_paths: state.byoAudioParts.map((p) => p.path), gap_s: 0.10 }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || "Audio join failed");
@@ -1910,7 +1924,63 @@
       });
     });
 
+    // Voice speed
+    function syncVoiceSpeedUI() {
+      const slider = el("voice-speed");
+      const readout = el("voice-speed-readout");
+      const val = Number(slider.value || 1.0);
+      slider.style.setProperty("--attr-min", slider.min || "1.00");
+      slider.style.setProperty("--attr-max", slider.max || "1.35");
+      slider.style.setProperty("--control-value", String(val));
+      const fmt = `${val.toFixed(2)}×`;
+      readout.textContent = fmt;
+      slider.setAttribute("aria-valuetext", `${val.toFixed(2)}x`);
+      for (const chip of document.querySelectorAll("[data-voice-speed]")) {
+        const target = Number(chip.dataset.voiceSpeed || 1.0);
+        chip.setAttribute("aria-pressed", Math.abs(target - val) < 0.005 ? "true" : "false");
+      }
+    }
+    el("voice-speed").addEventListener("input", syncVoiceSpeedUI);
+    for (const chip of document.querySelectorAll("[data-voice-speed]")) {
+      chip.addEventListener("click", () => {
+        el("voice-speed").value = chip.dataset.voiceSpeed;
+        syncVoiceSpeedUI();
+        scheduleDraftSave();
+      });
+    }
+    syncVoiceSpeedUI();
+
     // BGM
+    function syncBgmLevelUI() {
+      const slider = el("bgm-volume-db");
+      const mute = el("opt-bgm-mute");
+      const readout = el("bgm-volume-readout");
+      const isMuted = Boolean(mute.checked);
+      const val = Number(slider.value || -21);
+      slider.disabled = isMuted;
+      slider.style.setProperty("--attr-min", slider.min || "-36");
+      slider.style.setProperty("--attr-max", slider.max || "-14");
+      slider.style.setProperty("--control-value", slider.value);
+      const label = isMuted ? "Muted" : `${slider.value} dB`;
+      readout.textContent = label;
+      slider.setAttribute("aria-valuetext", label);
+      for (const chip of document.querySelectorAll("[data-bgm-db]")) {
+        const target = Number(chip.dataset.bgmDb || -21);
+        chip.setAttribute("aria-pressed", !isMuted && Math.abs(target - val) < 0.5 ? "true" : "false");
+      }
+    }
+    el("bgm-volume-db").addEventListener("input", syncBgmLevelUI);
+    el("opt-bgm-mute").addEventListener("change", syncBgmLevelUI);
+    for (const chip of document.querySelectorAll("[data-bgm-db]")) {
+      chip.addEventListener("click", () => {
+        el("opt-bgm-mute").checked = false;
+        el("bgm-volume-db").value = chip.dataset.bgmDb;
+        syncBgmLevelUI();
+        scheduleDraftSave();
+      });
+    }
+    syncBgmLevelUI();
+
     el("bgm-btn").addEventListener("click", () => el("bgm-file-input").click());
     el("bgm-file-input").addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
@@ -2043,6 +2113,11 @@
       byoSub.textContent = "Auto-sorted & joined";
       byoClear.hidden = true;
       syncByoState();
+      el("voice-speed").value = "1.00";
+      syncVoiceSpeedUI();
+      el("bgm-volume-db").value = "-21";
+      el("opt-bgm-mute").checked = false;
+      syncBgmLevelUI();
       updatePresetSummary();
       syncRecentSourceChip();
       if (focusSource) {
@@ -2266,6 +2341,26 @@
         el("bgm-label").dataset.tone = "";
         el("bgm-clear-btn").hidden = true;
       }
+      if (typeof profile.voice_speed === "number" && Number.isFinite(profile.voice_speed)) {
+        const clampedSpeed = Math.max(1.0, Math.min(1.35, Math.round(profile.voice_speed * 20) / 20));
+        el("voice-speed").value = clampedSpeed.toFixed(2);
+      } else {
+        el("voice-speed").value = "1.00";
+      }
+      syncVoiceSpeedUI();
+      if (typeof profile.bgm_volume_db === "number" && Number.isFinite(profile.bgm_volume_db)) {
+        if (profile.bgm_volume_db <= -60) {
+          el("opt-bgm-mute").checked = true;
+        } else {
+          el("opt-bgm-mute").checked = false;
+          const clamped = Math.max(-36, Math.min(-14, Math.round(profile.bgm_volume_db)));
+          el("bgm-volume-db").value = String(clamped);
+        }
+      } else {
+        el("opt-bgm-mute").checked = false;
+        el("bgm-volume-db").value = "-21";
+      }
+      syncBgmLevelUI();
       if (profile.output_dir) el("output-path").value = profile.output_dir;
       if (profile.last_source) {
         state.lastSource = profile.last_source;
@@ -2304,6 +2399,8 @@
         tts_voice: el("tts-voice").value || null,
         tts_model: el("tts-provider").value === "elevenlabs" ? el("tts-model").value : null,
         bgm_path: state.uploadedBgmPath,
+        bgm_volume_db: el("opt-bgm-mute").checked ? -60 : Number(el("bgm-volume-db").value || -21),
+        voice_speed: Number(el("voice-speed").value || 1.0),
         pronunciations: collectPronunciations(),
       };
     }

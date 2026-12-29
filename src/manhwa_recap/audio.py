@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import os
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import numpy as np
 from manhwa_recap.config import SFX_DIR
 
 TARGET_VOICE_LUFS = -14.0
+TARGET_BGM_LUFS = -21.0
 PEAK_LIMIT = 0.89  # ~ -1 dBFS ceiling
 _LIMIT_THRESHOLD = 0.72
 _DUCK_AMOUNT = 0.65  # 65% sidechain attenuation when narrator speaks
@@ -38,13 +40,33 @@ _MOOD_ENERGY: dict[str, float] = {
 }
 
 _MOOD_CHORDS: dict[str, tuple[float, ...]] = {
-    "tense": (55.0, 82.41, 103.83, 130.81),     # A1 minor-tension drone
-    "action": (65.41, 98.0, 130.81, 155.56),    # C2 driving dark fifths
-    "somber": (58.27, 87.31, 110.0, 138.59),    # Bb1 minor melancholic
-    "calm": (73.42, 110.0, 146.83, 164.81),     # D2 open warm sus2
-    "reveal": (61.74, 92.5, 123.47, 155.56),    # B1 mysterious lift
-    "vow": (69.3, 103.83, 138.59, 174.61),      # C#2 resolute
-    "title": (55.0, 110.0, 130.81, 164.81),     # A1 cinematic wide chord
+    "tense": (110.0, 164.81, 220.0, 261.63),     # Am minor tension pad (A2-E3-A3-C4)
+    "action": (130.81, 196.0, 261.63, 311.13),   # Cm driving power voicing (C3-G3-C4-Eb4)
+    "somber": (116.54, 174.61, 220.0, 277.18),   # Bbm melancholic warm pad
+    "calm": (146.83, 220.0, 293.66, 329.63),     # Dsus2 open warm bed
+    "reveal": (123.47, 185.0, 246.94, 311.13),   # B mysterious lift
+    "vow": (138.59, 207.65, 277.18, 329.63),     # C#m resolute pad
+    "title": (110.0, 220.0, 261.63, 329.63),     # Am cinematic wide chord
+}
+
+_MOOD_ARP: dict[str, tuple[float, ...]] = {
+    "tense": (440.0, 523.25, 493.88, 392.0, 440.0, 329.63, 392.0, 349.23),
+    "action": (523.25, 622.25, 783.99, 622.25, 587.33, 622.25, 523.25, 392.0),
+    "somber": (440.0, 349.23, 392.0, 349.23, 293.66, 349.23, 329.63, 293.66),
+    "calm": (587.33, 440.0, 659.25, 587.33, 440.0, 329.63, 440.0, 493.88),
+    "reveal": (493.88, 622.25, 739.99, 622.25, 554.37, 493.88, 622.25, 493.88),
+    "vow": (554.37, 659.25, 830.61, 659.25, 554.37, 493.88, 554.37, 415.3),
+    "title": (440.0, 523.25, 659.25, 523.25, 493.88, 659.25, 523.25, 440.0),
+}
+
+_MOOD_BPM: dict[str, float] = {
+    "action": 96.0,
+    "tense": 78.0,
+    "vow": 78.0,
+    "reveal": 66.0,
+    "title": 66.0,
+    "calm": 60.0,
+    "somber": 60.0,
 }
 
 
@@ -293,34 +315,90 @@ def _loop_with_crossfade(clip: np.ndarray, target_samples: int, sr: int) -> np.n
 
 
 def _synthesize_procedural_bgm_raw(duration_s: float, mood: str, sr: int) -> np.ndarray:
-    """Generate a single finite procedural stereo ambient bed."""
+    """Generate a single finite musical stereo ambient bed with warm pads and motif."""
     n = max(0, int(round(duration_s * sr)))
     if n == 0:
         return np.zeros((2, 0), dtype=np.float32)
 
-    chord = _MOOD_CHORDS.get(mood.strip().lower(), _MOOD_CHORDS["tense"])
+    mood_key = mood.strip().lower()
+    chord = _MOOD_CHORDS.get(mood_key, _MOOD_CHORDS["tense"])
+    arp = _MOOD_ARP.get(mood_key, _MOOD_ARP["tense"])
+    bpm = _MOOD_BPM.get(mood_key, 72.0)
     t = np.linspace(0.0, duration_s, n, endpoint=False, dtype=np.float32)
 
+    # Warm stereo chorus pad with gentle slow harmonic movement across the tile.
     left = np.zeros(n, dtype=np.float32)
     right = np.zeros(n, dtype=np.float32)
     for idx, base_hz in enumerate(chord):
-        amp = 0.45 / (idx + 1.0)
-        detune = 1.0 + 0.0022 * (idx + 1)
-        lfo = 0.72 + 0.28 * np.sin(2.0 * np.pi * (0.09 + 0.03 * idx) * t + idx * 1.1)
-        left += amp * lfo * np.sin(2.0 * np.pi * base_hz * t + idx * 0.4)
-        right += amp * lfo * np.sin(2.0 * np.pi * (base_hz * detune) * t + idx * 1.3)
+        amp = 0.34 / (idx + 1.0)
+        detune = 1.0 + 0.0028 * (idx + 1)
+        lfo = 0.70 + 0.30 * np.sin(2.0 * np.pi * (0.10 + 0.035 * idx) * t + idx * 1.1)
+        # Fundamental + warm soft second harmonic for laptop/phone speaker translation.
+        fund_l = np.sin(2.0 * np.pi * base_hz * t + idx * 0.4)
+        fund_r = np.sin(2.0 * np.pi * (base_hz * detune) * t + idx * 1.3)
+        harm_l = 0.28 * np.sin(4.0 * np.pi * base_hz * t + idx * 0.7)
+        harm_r = 0.28 * np.sin(4.0 * np.pi * (base_hz * detune) * t + idx * 1.7)
+        left += amp * lfo * (fund_l + harm_l)
+        right += amp * lfo * (fund_r + harm_r)
 
-    # Add soft filtered atmosphere texture for tension/action moods
-    if mood.strip().lower() in {"tense", "action", "reveal"}:
+    # Soft musical arpeggio / plucked-bell motif (260-1320 Hz band, subtle behind voice).
+    step_s = 60.0 / bpm
+    n_steps = max(1, int(duration_s / step_s))
+    note_dur_s = min(1.8, step_s * 1.9)
+    note_len = max(1, int(round(note_dur_s * sr)))
+    for s_idx in range(n_steps):
+        start_i = int(round(s_idx * step_s * sr))
+        if start_i >= n:
+            break
+        end_i = min(n, start_i + note_len)
+        seg_n = end_i - start_i
+        if seg_n <= 8:
+            continue
+        freq = arp[s_idx % len(arp)]
+        lt = np.linspace(0.0, seg_n / float(sr), seg_n, endpoint=False, dtype=np.float32)
+        env = (1.0 - np.exp(-lt / 0.018)) * np.exp(-lt / 0.55)
+        vel = 0.14 if (s_idx % 4 == 0) else 0.095
+        tone = vel * env * (
+            np.sin(2.0 * np.pi * freq * lt)
+            + 0.30 * np.sin(4.0 * np.pi * freq * lt) * np.exp(-lt / 0.25)
+        )
+        pan_r = 0.42 + 0.16 * float(np.sin(s_idx * 1.3))
+        pan_l = 1.0 - pan_r
+        left[start_i:end_i] += tone * pan_l * 1.6
+        right[start_i:end_i] += tone * pan_r * 1.6
+
+    # Subtle muted low-end rhythmic pulse for tension/action momentum.
+    if mood_key in {"action", "tense"}:
+        pulse_hz = chord[0] * 0.5
+        beat_step_s = 60.0 / bpm if mood_key == "action" else 120.0 / bpm
+        pulse_len = min(n, max(1, int(round(0.32 * sr))))
+        pulse_amp = 0.20 if mood_key == "action" else 0.13
+        p_idx = 0
+        while True:
+            start_i = int(round(p_idx * beat_step_s * sr))
+            if start_i >= n:
+                break
+            end_i = min(n, start_i + pulse_len)
+            seg_n = end_i - start_i
+            if seg_n > 4:
+                lt = np.linspace(0.0, seg_n / float(sr), seg_n, endpoint=False, dtype=np.float32)
+                p_env = (1.0 - np.exp(-lt / 0.012)) * np.exp(-lt / 0.11)
+                pulse = pulse_amp * p_env * np.sin(2.0 * np.pi * pulse_hz * lt)
+                left[start_i:end_i] += pulse
+                right[start_i:end_i] += pulse
+            p_idx += 1
+
+    # Soft filtered atmosphere texture for tension/action/reveal moods.
+    if mood_key in {"tense", "action", "reveal"}:
         rng = np.random.default_rng(707)
-        air_l = _fft_bandpass(rng.standard_normal(n).astype(np.float32), sr, low_hz=120.0, high_hz=620.0)
-        air_r = _fft_bandpass(rng.standard_normal(n).astype(np.float32), sr, low_hz=120.0, high_hz=620.0)
-        left += 0.10 * air_l
-        right += 0.10 * air_r
+        air_l = _fft_bandpass(rng.standard_normal(n).astype(np.float32), sr, low_hz=180.0, high_hz=900.0)
+        air_r = _fft_bandpass(rng.standard_normal(n).astype(np.float32), sr, low_hz=180.0, high_hz=900.0)
+        left += 0.06 * air_l
+        right += 0.06 * air_r
 
     stereo = np.stack([left, right], axis=0).astype(np.float32)
-    stereo = _fft_bandpass(stereo, sr, low_hz=35.0, high_hz=1800.0)
-    return _peak_normalize(stereo, 0.28)
+    stereo = _fft_bandpass(stereo, sr, low_hz=45.0, high_hz=2400.0)
+    return _peak_normalize(stereo, 0.35)
 
 
 def _make_seamless_mood_tile(mood: str, tile_dur_s: float, sr: int) -> np.ndarray:
@@ -897,6 +975,67 @@ def load_sfx_variants(
     return [synthesize_sfx(cue_key, sr=sr)]
 
 
+def master_bgm_track(
+    bgm_stereo: np.ndarray,
+    sr: int = 44100,
+    target_lufs: float = TARGET_BGM_LUFS,
+    *,
+    vocal_carve: bool = True,
+) -> np.ndarray:
+    """Apply optional vocal-clarity EQ pocket, LUFS loudness normalization, and soft ceiling to BGM."""
+    bgm = _to_stereo_float32(bgm_stereo)
+    n = bgm.shape[1]
+    if n == 0 or target_lufs <= -60.0:
+        return np.zeros((2, n), dtype=np.float32)
+
+    has_signal = False
+    for start in range(0, n, _FFT_CHUNK):
+        if float(np.max(np.abs(bgm[:, start : min(n, start + _FFT_CHUNK)]))) >= 1e-6:
+            has_signal = True
+            break
+    if not has_signal:
+        return np.zeros((2, n), dtype=np.float32)
+
+    if vocal_carve:
+        # Subtle -3.5 dB Gaussian dip around 1800 Hz (width ~900 Hz) so voiceover stays crisp.
+        dip_gain = float(10.0 ** (-3.5 / 20.0))
+        center_hz = 1800.0
+        sigma_hz = 900.0
+
+        def _carve_slice(buf: np.ndarray) -> np.ndarray:
+            m = buf.shape[-1]
+            freqs = np.fft.rfftfreq(m, d=1.0 / float(sr))
+            bell = np.exp(-0.5 * ((freqs - center_hz) / sigma_hz) ** 2).astype(np.float32)
+            mask = 1.0 - (1.0 - dip_gain) * bell
+            spec = np.fft.rfft(buf, axis=-1)
+            return np.fft.irfft(spec * mask, n=m, axis=-1).astype(np.float32)
+
+        if n <= _FFT_CHUNK:
+            out = _carve_slice(bgm)
+        else:
+            out = np.empty(bgm.shape, dtype=np.float32)
+            for start in range(0, n, _FFT_CHUNK):
+                end = min(n, start + _FFT_CHUNK)
+                w0 = max(0, start - _FFT_PAD)
+                w1 = min(n, end + _FFT_PAD)
+                filtered = _carve_slice(bgm[:, w0:w1])
+                off = start - w0
+                out[:, start:end] = filtered[:, off : off + (end - start)]
+    else:
+        out = bgm.astype(np.float32, copy=True)
+
+    measured = measure_lufs(out, sr=sr)
+    if not np.isfinite(measured):
+        return np.zeros((2, n), dtype=np.float32)
+
+    gain_db = float(np.clip(target_lufs - measured, -36.0, 18.0))
+    out *= np.float32(10.0 ** (gain_db / 20.0))
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        np.nan_to_num(out[:, start:end], copy=False, nan=0.0, posinf=0.65, neginf=-0.65)
+    return _soft_limit(out, threshold=0.50, ceiling=0.65, in_place=True)
+
+
 def master_audio_mix(
     voice_stereo: np.ndarray,
     bgm_stereo: np.ndarray,
@@ -905,6 +1044,7 @@ def master_audio_mix(
     *,
     sfx_dir: Path | None = None,
     normalize_voice: bool = False,
+    bgm_target_lufs: float | None = None,
 ) -> np.ndarray:
     """Combine voice, sidechain-ducked BGM, and timed SFX with a -1 dBFS soft peak limiter."""
     voice = _to_stereo_float32(voice_stereo)
@@ -926,6 +1066,9 @@ def master_audio_mix(
         bgm = np.pad(bgm, ((0, 0), (0, n_samples - bgm.shape[1])), mode="constant")
     else:
         bgm = bgm[:, :n_samples]
+
+    if bgm_target_lufs is not None:
+        bgm = master_bgm_track(bgm, sr=sr, target_lufs=bgm_target_lufs)
 
     duck_hops, duck_hop = _compute_sidechain_hops(voice, sr)
     duck_centers = (np.arange(duck_hops.shape[0], dtype=np.float64) + 0.5) * duck_hop
@@ -973,3 +1116,65 @@ def master_audio_mix(
         end = min(n_samples, start + _FFT_CHUNK)
         np.nan_to_num(mix[:, start:end], copy=False, nan=0.0, posinf=PEAK_LIMIT, neginf=-PEAK_LIMIT)
     return _soft_limit(mix, threshold=_LIMIT_THRESHOLD, ceiling=PEAK_LIMIT, in_place=True)
+
+
+def time_stretch_audio(
+    audio_stereo: np.ndarray,
+    speed: float,
+    sr: int = 44100,
+) -> np.ndarray:
+    """Pitch-preserving time stretch via PyAV/FFmpeg ``atempo`` filter."""
+    if not (0.5 <= speed <= 2.0):
+        raise ValueError(f"speed must be between 0.5 and 2.0, got {speed}")
+    stereo = _to_stereo_float32(audio_stereo)
+    n = stereo.shape[1]
+    if n == 0 or abs(speed - 1.0) <= 1e-3:
+        return np.ascontiguousarray(stereo, dtype=np.float32).copy()
+
+    graph = av.filter.Graph()
+    abuf = graph.add_abuffer(
+        format="fltp",
+        sample_rate=sr,
+        layout="stereo",
+        time_base=Fraction(1, sr),
+    )
+    tempo = graph.add("atempo", f"{speed:.4f}")
+    afmt = graph.add("aformat", "sample_fmts=fltp:channel_layouts=stereo")
+    sink = graph.add("abuffersink")
+    abuf.link_to(tempo)
+    tempo.link_to(afmt)
+    afmt.link_to(sink)
+    graph.configure()
+
+    out_chunks: list[np.ndarray] = []
+
+    def _drain() -> None:
+        while True:
+            try:
+                pulled = sink.pull()
+            except (BlockingIOError, EOFError, av.error.FFmpegError):
+                break
+            arr = pulled.to_ndarray()
+            if arr.ndim == 1:
+                arr = np.stack([arr, arr], axis=0)
+            elif arr.shape[0] == 1:
+                arr = np.repeat(arr, 2, axis=0)
+            elif arr.shape[0] > 2:
+                arr = arr[:2, :]
+            out_chunks.append(arr.astype(np.float32, copy=False))
+
+    chunk_size = 4096
+    for offset in range(0, n, chunk_size):
+        chunk = np.ascontiguousarray(stereo[:, offset : min(n, offset + chunk_size)], dtype=np.float32)
+        frame = av.AudioFrame.from_ndarray(chunk, format="fltp", layout="stereo")
+        frame.sample_rate = sr
+        frame.pts = offset
+        abuf.push(frame)
+        _drain()
+
+    abuf.push(None)
+    _drain()
+
+    if not out_chunks:
+        return np.zeros((2, 0), dtype=np.float32)
+    return np.ascontiguousarray(np.concatenate(out_chunks, axis=1), dtype=np.float32)

@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from manhwa_recap.bubble_mask import detect_bubble_mask
 from manhwa_recap.models import PanelInfo, PanelManifest
 from manhwa_recap.sources import IMAGE_EXTENSIONS, natural_sort_key
 
@@ -91,6 +92,115 @@ def _edge_density(img: np.ndarray) -> float:
     return float(edges.mean())
 
 
+def _is_bubble_only_panel(img: np.ndarray) -> bool:
+    """Return True when a panel holds only speech bubble(s), floating text, or a flat text box."""
+    if img is None or img.size == 0 or img.ndim != 3:
+        return False
+    h, w = img.shape[:2]
+    if h < 16 or w < 16:
+        return False
+
+    margin_y = max(1, min(h // 2, max(4, int(round(h * 0.04)))))
+    margin_x = max(1, min(w // 2, max(4, int(round(w * 0.04)))))
+    border_pixels = np.concatenate(
+        [
+            img[:margin_y, :].reshape(-1, 3),
+            img[-margin_y:, :].reshape(-1, 3),
+            img[:, :margin_x].reshape(-1, 3),
+            img[:, -margin_x:].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_bgr = np.median(border_pixels, axis=0).astype(np.uint8)
+    border_diff = np.max(np.abs(border_pixels.astype(np.int16) - bg_bgr.astype(np.int16)), axis=1)
+    border_uniform_frac = float((border_diff <= 22).mean())
+    if border_uniform_frac < 0.80:
+        return False
+
+    bg_hsv = cv2.cvtColor(bg_bgr.reshape(1, 1, 3), cv2.COLOR_BGR2HSV)[0, 0]
+    bg_sat = int(bg_hsv[1])
+    bmean = float(bg_bgr.mean())
+    is_gutter_bg = (
+        (bmean >= 220.0 and bg_sat <= 32)
+        or (bmean <= 32.0 and bg_sat <= 38)
+        or (bg_sat <= 20)
+    )
+    if not is_gutter_bg:
+        return False
+
+    fg_mask = np.max(np.abs(img.astype(np.int16) - bg_bgr.astype(np.int16)), axis=2) > 24
+    fg_frac = float(fg_mask.mean())
+    if fg_frac < 0.005:
+        return True
+    if fg_frac > 0.78:
+        return False
+
+    # Check A: enclosed speech bubble(s) absorbing almost all foreground pixels.
+    bmask = detect_bubble_mask(img)
+    if float((bmask > 0).mean()) >= 0.01:
+        k = min(35, max(15, int(min(h, w) * 0.035) | 1))
+        dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        dilated = cv2.dilate(bmask, dil_kernel, iterations=1)
+        rem_frac = float((fg_mask & (dilated == 0)).mean())
+        if rem_frac < 0.035:
+            return True
+
+    # Check B: floating text strokes or flat single-color narration boxes.
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    fg_count = max(1, int(fg_mask.sum()))
+    color_ratio = float(((sat > 42) & (val > 40) & fg_mask).sum()) / float(fg_count)
+    if color_ratio < 0.14:
+        # B1: thin floating text / bubble outline strokes on a uniform gutter.
+        fg_u8 = (fg_mask.astype(np.uint8) * 255)
+        erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        eroded_fg = cv2.erode(fg_u8, erode_k, iterations=1)
+        if fg_frac < 0.24 and float((eroded_fg > 0).mean()) < 0.015:
+            return True
+
+        # B2: 1-3 flat rectangular narration/dialogue boxes covering most foreground.
+        close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+        closed = cv2.morphologyEx(fg_u8, cv2.MORPH_CLOSE, close_k)
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_major_area = 0.005 * float(h * w)
+        major_contours = [c for c in contours if cv2.contourArea(c) >= min_major_area]
+        if 1 <= len(major_contours) <= 3:
+            total_major_area = sum(cv2.contourArea(c) for c in major_contours)
+            if total_major_area >= 0.85 * float(fg_count):
+                inner_erode = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+                all_flat_boxes = True
+                for cnt in major_contours:
+                    area = cv2.contourArea(cnt)
+                    x, y, bw, bh = cv2.boundingRect(cnt)
+                    rect_area = float(max(1, bw * bh))
+                    if bw < 40 or bh < 24 or (area / rect_area) < 0.78:
+                        all_flat_boxes = False
+                        break
+                    roi_mask = np.zeros((bh, bw), dtype=np.uint8)
+                    shifted = cnt - np.array([[[x, y]]], dtype=cnt.dtype)
+                    cv2.drawContours(roi_mask, [shifted], -1, 255, thickness=-1)
+                    interior = cv2.erode(roi_mask, inner_erode, iterations=1)
+                    interior_bool = interior > 0
+                    if int(interior_bool.sum()) < 100:
+                        all_flat_boxes = False
+                        break
+                    roi_bgr = img[y : y + bh, x : x + bw]
+                    interior_px = roi_bgr[interior_bool]
+                    med_bgr = np.median(interior_px, axis=0).astype(np.uint8)
+                    flat_diff = np.max(
+                        np.abs(interior_px.astype(np.int16) - med_bgr.astype(np.int16)),
+                        axis=1,
+                    )
+                    if float((flat_diff <= 24).mean()) < 0.72:
+                        all_flat_boxes = False
+                        break
+                if all_flat_boxes:
+                    return True
+
+    return False
+
+
 def _split_tall_panel(img: np.ndarray) -> list[np.ndarray]:
     """Recursively split ultra-tall panels (h/w > 2.8) on low-variance internal bands."""
     h, w = img.shape[:2]
@@ -161,7 +271,12 @@ def _resize_to_scale(img: np.ndarray, scale: float) -> np.ndarray:
     return cv2.resize(img, (new_w, new_h), interpolation=interp)
 
 
-def _build_sheet_tiles(panel_id: str, piece: np.ndarray) -> list[tuple[str, np.ndarray, bool]]:
+def _build_sheet_tiles(
+    panel_id: str,
+    piece: np.ndarray,
+    *,
+    is_bubble_only: bool = False,
+) -> list[tuple[str, np.ndarray, bool]]:
     """Build readable contact-sheet tile(s) from a full-resolution panel.
 
     Returns a list of ``(badge_label, fitted_bgr, span_full_width)`` tuples.
@@ -170,11 +285,12 @@ def _build_sheet_tiles(panel_id: str, piece: np.ndarray) -> list[tuple[str, np.n
     if h <= 0 or w <= 0:
         return []
 
+    tag_suffix = " [BUBBLE-SKIP]" if is_bubble_only else ""
     full_w = SHEET_COL_W * 2 + SHEET_PAD
     # Wide panels span both columns so horizontal dialogue stays legible.
     if (w / float(h)) >= SHEET_WIDE_ASPECT and w > SHEET_COL_W:
         scale = min(1.0, full_w / float(w), SHEET_MAX_CELL_H / float(h))
-        return [(f"{panel_id}  {w}x{h}", _resize_to_scale(piece, scale), True)]
+        return [(f"{panel_id}  {w}x{h}{tag_suffix}", _resize_to_scale(piece, scale), True)]
 
     # Ultra-tall continuous panels split into vertical preview tiles instead of shrinking into slivers.
     projected_scale = min(SHEET_COL_W / float(w), SHEET_MAX_CELL_H / float(h))
@@ -190,13 +306,13 @@ def _build_sheet_tiles(panel_id: str, piece: np.ndarray) -> list[tuple[str, np.n
             y1 = int(round(((part_idx + 1) * h) / float(n_parts)))
             y1 = max(y0 + 1, min(h, y1))
             crop = piece[y0:y1]
-            label = f"{panel_id} ({part_idx + 1}/{n_parts})  {w}x{h}"
+            label = f"{panel_id} ({part_idx + 1}/{n_parts})  {w}x{h}{tag_suffix}"
             tiles.append((label, _resize_to_scale(crop, tile_scale), False))
         return tiles
 
     # Standard and moderately tall panels fit cleanly in one readable column.
     scale = min(SHEET_MAX_UPSCALE, SHEET_COL_W / float(w), SHEET_MAX_CELL_H / float(h))
-    return [(f"{panel_id}  {w}x{h}", _resize_to_scale(piece, scale), False)]
+    return [(f"{panel_id}  {w}x{h}{tag_suffix}", _resize_to_scale(piece, scale), False)]
 
 
 def _render_sheet_canvas(
@@ -267,7 +383,11 @@ def _write_contact_sheets(
             panel_tiles = tiles_by_id[info.id]
         else:
             src_path = Path(info.path) if info.path else Path(info.director_path)
-            panel_tiles = _build_sheet_tiles(info.id, _read_image_bgr(src_path))
+            panel_tiles = _build_sheet_tiles(
+                info.id,
+                _read_image_bgr(src_path),
+                is_bubble_only=info.is_bubble_only,
+            )
 
         for label, img, span_full in panel_tiles:
             entry = (info.id, label, img, span_full)
@@ -381,13 +501,19 @@ def slice_chapter(
             panel_path = panels_dir / f"{panel_id}.jpg"
             panel_path.write_bytes(full_bytes)
 
+            bubble_only = _is_bubble_only_panel(piece)
+
             if build_director_assets:
                 director_img = _resize_to_max_edge(piece, max_panel_edge)
                 director_path = director_dir / f"{panel_id}.jpg"
                 director_path.write_bytes(_encode_jpeg(director_img, DIRECTOR_JPEG_QUALITY))
                 director_path_str = str(director_path)
                 # Build readable contact-sheet tiles directly from full-res `piece`.
-                sheet_tiles[panel_id] = _build_sheet_tiles(panel_id, piece)
+                sheet_tiles[panel_id] = _build_sheet_tiles(
+                    panel_id,
+                    piece,
+                    is_bubble_only=bubble_only,
+                )
             else:
                 director_path_str = ""
 
@@ -400,6 +526,7 @@ def slice_chapter(
                     source_files=list(sources),
                     director_path=director_path_str,
                     is_card=False,
+                    is_bubble_only=bubble_only,
                     content_hash=hashlib.sha256(full_bytes).hexdigest(),
                 )
             )

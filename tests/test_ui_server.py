@@ -334,6 +334,8 @@ def test_inspect_and_prep_prompt_and_save_script_endpoints(tmp_path, monkeypatch
     assert ch_res["sheet_count"] >= 1
     assert Path(ch_res["prompt_path"]).is_file()
     assert Path(ch_res["sheets_dir"]).is_dir()
+    assert str(Path(ch_res["sheets_dir"]).resolve()) in ch_res["prompt_text"]
+    assert str(Path(ch_res["sheets_dir"]).resolve()) in prep_body["combined_prompt_text"]
     assert "BeatSheet" in ch_res["prompt_text"]
 
     # Save pasted JSON with markdown code fence + pronunciation estimate
@@ -1106,6 +1108,73 @@ def test_desktop_polish_endpoints_and_default_outputs(tmp_path, monkeypatch):
     out_p = Path(seen_cfgs[0].output)
     assert out_p.parent.resolve() == out_dir.resolve()
     assert out_p.name == "Chapter_1_9x16.mp4"
+
+    # Picking a folder as output resolves to <folder>/<clean_stem>_9x16.mp4
+    picked_out = tmp_path / "picked_exports"
+    picked_out.mkdir()
+    r_dir = client.post(
+        "/api/render",
+        json={"source": str(cbz), "source_id": "archive", "output": str(picked_out)},
+    )
+    assert r_dir.status_code == 202
+    with client.stream("GET", f"/api/jobs/{r_dir.json()['job_id']}/events") as stream:
+        events_dir = _parse_sse_events("".join(stream.iter_text()))
+    assert events_dir[-1]["status"] == "done"
+    out_dir_p = Path(seen_cfgs[1].output)
+    assert out_dir_p.parent.resolve() == picked_out.resolve()
+    assert out_dir_p.name == "Chapter_1_9x16.mp4"
+
+    # Combined multi-archive + folder output uses label stem (not batch_<id>) and carries bgm_volume_db
+    cbz2 = upload_dir / "abcdef654321_Chapter_2.cbz"
+    cbz2.write_bytes(b"zip")
+    r_comb = client.post(
+        "/api/render",
+        json={
+            "sources": [str(cbz), str(cbz2)],
+            "label": "My Series Ch 1-2",
+            "output": str(picked_out),
+            "bgm_volume_db": -26.0,
+            "voice_speed": 1.15,
+            "max_panel_s": 2.5,
+        },
+    )
+    assert r_comb.status_code == 202
+    with client.stream("GET", f"/api/jobs/{r_comb.json()['job_id']}/events") as stream:
+        events_comb = _parse_sse_events("".join(stream.iter_text()))
+    assert events_comb[-1]["status"] == "done"
+    comb_out_p = Path(seen_cfgs[2].output)
+    assert comb_out_p.parent.resolve() == picked_out.resolve()
+    assert comb_out_p.name == "My_Series_Ch_1-2_9x16.mp4"
+    assert "batch_" not in comb_out_p.name
+    assert seen_cfgs[2].bgm_volume_db == pytest.approx(-26.0)
+    assert seen_cfgs[2].voice_speed == pytest.approx(1.15)
+    assert seen_cfgs[2].max_panel_s == pytest.approx(2.5)
+
+    # /api/save-script exposes ai_studio_style_prompt
+    ss = client.post(
+        "/api/save-script",
+        json={
+            "raw_json": json.dumps(
+                {
+                    "series_title": "Demo",
+                    "chapter_id": "ch01",
+                    "beats": [{"id": "b01", "panels": ["001_01"], "text": "Strike!", "mood": "action"}],
+                }
+            )
+        },
+    )
+    assert ss.status_code == 200
+    assert "1.15x" in ss.json().get("ai_studio_style_prompt", "")
+
+    # Profile persistence accepts bgm_volume_db and voice_speed
+    prof_res = client.post(
+        "/api/profiles",
+        json={"name": "BGM Test Profile", "bgm_volume_db": -27.5, "voice_speed": 1.2},
+    )
+    assert prof_res.status_code == 200
+    saved = [p for p in prof_res.json()["profiles"] if p["name"] == "BGM Test Profile"]
+    assert saved and saved[0]["bgm_volume_db"] == pytest.approx(-27.5)
+    assert saved[0]["voice_speed"] == pytest.approx(1.2)
 
     # Shutdown succeeds when idle
     sd = client.post("/api/shutdown", json={"force": False})

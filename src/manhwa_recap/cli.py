@@ -56,6 +56,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--audio", dest="audio_path", default=None, help="Bring-your-own narration MP3/WAV.")
     p_render.add_argument("--bgm", dest="bgm_path", default=None, help="Optional custom BGM track.")
     p_render.add_argument(
+        "--bgm-db",
+        dest="bgm_volume_db",
+        type=float,
+        default=-21.0,
+        help="Target BGM loudness in dB/LUFS before voice ducking (default: -21.0; <= -60 mutes).",
+    )
+    p_render.add_argument(
+        "--voice-speed",
+        dest="voice_speed",
+        type=float,
+        default=1.0,
+        help="Pitch-preserving voiceover speed multiplier (0.75-1.50; default: 1.0).",
+    )
+    p_render.add_argument(
+        "--max-panel-s",
+        dest="max_panel_s",
+        type=float,
+        default=3.0,
+        help="Max seconds per panel before dynamic re-framing (0 disables; default: 3.0).",
+    )
+    p_render.add_argument(
         "--pronunciations",
         dest="pronunciations_path",
         default=None,
@@ -210,7 +231,12 @@ def main(argv: list[str] | None = None) -> int:
                 ch_dir = source.fetch_chapter(ch, base_out / "raw" / ch.id)
                 sliced_dir = base_out / ch.id
                 manifest = slice_chapter(ch_dir, sliced_dir, chapter_id=ch.id)
-                prompt_path = export_director_prompt(manifest, sliced_dir, series_context=ctx_text)
+                prompt_path = export_director_prompt(
+                    manifest,
+                    sliced_dir,
+                    series_context=ctx_text,
+                    sheets_dir=sliced_dir / "sheets",
+                )
                 print(f"{ch.id}: {prompt_path}")
             return 0
 
@@ -235,6 +261,9 @@ def main(argv: list[str] | None = None) -> int:
                 script_path=args.script_path,
                 audio_path=args.audio_path,
                 bgm_path=args.bgm_path,
+                bgm_volume_db=args.bgm_volume_db,
+                voice_speed=args.voice_speed,
+                max_panel_s=args.max_panel_s,
                 pronunciations_path=args.pronunciations_path,
                 tts_provider=args.tts_provider,
                 tts_voice=args.tts_voice,

@@ -64,6 +64,7 @@ class PanelInfo(BaseModel):
     source_files: list[str] = Field(default_factory=list)
     director_path: str = ""
     is_card: bool = False
+    is_bubble_only: bool = False
     content_hash: str = ""
 
 
@@ -95,6 +96,7 @@ class Beat(BaseModel):
     panels: list[str]
     text: str
     mood: Mood
+    is_hook: bool = False
     camera: CameraMove | None = None
     vfx: VfxName = "none"
     sfx: list[SfxCue] = Field(default_factory=list)
@@ -170,6 +172,9 @@ class RenderConfig(BaseModel):
     script_path: str | None = None
     audio_path: str | None = None
     bgm_path: str | None = None
+    bgm_volume_db: float = -21.0
+    voice_speed: float = Field(default=1.0, ge=0.75, le=1.50)
+    max_panel_s: float = Field(default=3.0, ge=0.0, le=10.0)
     pronunciations_path: str | None = None
     tts_provider: Literal["edge", "elevenlabs", "fish", "kokoro"] = "edge"
     tts_voice: str | None = None

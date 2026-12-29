@@ -742,3 +742,40 @@ def test_synthesize_chapter_concurrent_edge_and_elevenlabs_dedup(
     assert res_el[0].audio_path == res_el[2].audio_path
     assert len(el_calls) == 2
 
+
+def test_build_timeline_skips_bubble_only_and_enforces_max_panel_frames():
+    panels = [
+        PanelInfo(id="p_art1", path="a1.jpg", width=800, height=1000, is_bubble_only=False),
+        PanelInfo(id="p_bub", path="b1.jpg", width=800, height=1000, is_bubble_only=True),
+        PanelInfo(id="p_art2", path="a2.jpg", width=800, height=1000, is_bubble_only=False),
+    ]
+    manifest = PanelManifest(chapter_id="ch01", panels=panels)
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p_art1", "p_bub"], text="Long hold.", mood="tense", camera="pan_down"),
+            Beat(id="b02", panels=["p_bub"], text="Bubble only beat.", mood="calm"),
+            Beat(id="b03", panels=["p_art2"], text="Seven seconds.", mood="action"),
+        ],
+    )
+    segs = build_timeline(
+        bs,
+        manifest,
+        [("b01", 0.0, 2.0), ("b02", 2.0, 2.0), ("b03", 4.0, 7.0)],
+        fps=24,
+        trans_frames=6,
+        min_panel_frames=24,
+        max_panel_frames=72,  # 3.0s cap
+    )
+    # Bubble-only panel must never appear in the rendered timeline
+    assert all(seg.panel_id != "p_bub" for seg in segs)
+    # 7.0s = 168 frames -> 3 sub-cuts of 56 frames each (each <= 72)
+    b03_segs = [s for s in segs if s.beat_id == "b03"]
+    assert len(b03_segs) == 3
+    assert len({s.camera for s in b03_segs}) >= 2
+    for idx, seg in enumerate(segs):
+        slot = (segs[idx + 1].start_frame - seg.start_frame) if idx < len(segs) - 1 else seg.n_frames
+        assert slot <= 72
+    assert segs[-1].start_frame + segs[-1].n_frames == round(11.0 * 24)
+

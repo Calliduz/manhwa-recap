@@ -191,6 +191,10 @@ def test_export_director_prompt_includes_sheets_schema_and_context(tmp_path: Pat
     content = prompt_path.read_text(encoding="utf-8")
     assert "sheets/sheet_01.jpg" in content
     assert "sheets/sheet_02.jpg" in content
+    expected_sheets_dir = str((tmp_path / "prompt_out" / "sheets").resolve())
+    assert f"Contact sheets folder (local path): {expected_sheets_dir}" in content
+    assert str((tmp_path / "prompt_out" / "sheets" / "sheet_01.jpg").resolve()) in content
+    assert str((tmp_path / "prompt_out" / "sheets" / "sheet_02.jpg").resolve()) in content
     assert "001_01" in content and "001_02" in content
     assert "Pyo Wol is an assassin" in content
     assert "Last chapter he escaped the cave." in content
@@ -370,9 +374,70 @@ def test_build_readable_script_and_combined_director_prompt(tmp_path: Path):
     assert "JSON array" in text
     assert "ch01/sheets/sheet_01.jpg" in text
     assert "ch02/sheets/sheet_01.jpg" in text
+    ch1_sheets_dir = (tmp_path / "ch01" / "sheets").resolve()
+    ch2_sheets_dir = (tmp_path / "ch02" / "sheets").resolve()
+    assert f"Contact sheets folder (local path): {ch1_sheets_dir}" in text
+    assert f"Contact sheets folder (local path): {ch2_sheets_dir}" in text
+    assert str((ch1_sheets_dir / "sheet_01.jpg").resolve()) in text
+    assert str((ch2_sheets_dir / "sheet_01.jpg").resolve()) in text
     assert "### Chapter 1: ch01" in text
     assert "### Chapter 2: ch02" in text
     assert "001_01" in text and "002_01" in text
     assert "riser" not in text.lower()
     assert "sparingly" in text.lower()
     assert "cliffhanger" in text.lower()
+
+    # Flat batch sheets directory mode
+    batch_dir = tmp_path / "batch_01"
+    batch_sheets = batch_dir / "sheets"
+    flat_out = export_combined_director_prompt(
+        [("ch01", m1), ("ch02", m2)],
+        batch_dir,
+        flat_sheet_names={"ch01": ["01_ch01_sheet_01.jpg"], "ch02": ["02_ch02_sheet_01.jpg"]},
+        sheets_dir=batch_sheets,
+    )
+    flat_text = flat_out.read_text(encoding="utf-8")
+    assert f"Contact sheets folder (local path): {batch_sheets.resolve()}" in flat_text
+    assert str((batch_sheets / "01_ch01_sheet_01.jpg").resolve()) in flat_text
+    assert str((batch_sheets / "02_ch02_sheet_01.jpg").resolve()) in flat_text
+
+
+def test_validate_beatsheet_allows_opening_hook_flash_forward():
+    manifest = _make_manifest(["001_01", "001_02", "001_03"])
+    bs_hook = BeatSheet(
+        series_title="Reaper",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["001_03"], text="One blade ended them all.", mood="action", is_hook=True),
+            Beat(id="b02", panels=["001_01"], text="Hours earlier.", mood="calm"),
+            Beat(id="b03", panels=["001_02"], text="They laughed at him.", mood="tense"),
+            Beat(id="b04", panels=["001_03"], text="Then he struck.", mood="action"),
+        ],
+    )
+    assert validate_beat_sheet(bs_hook, manifest) == []
+
+    # Without is_hook=True, flashing forward to 001_03 fails duplicate + order checks
+    bs_no_hook = bs_hook.model_copy(
+        update={
+            "beats": [
+                bs_hook.beats[0].model_copy(update={"is_hook": False}),
+                *bs_hook.beats[1:],
+            ]
+        }
+    )
+    errs = validate_beat_sheet(bs_no_hook, manifest)
+    assert any("duplicate" in e.lower() or "order" in e.lower() for e in errs)
+
+
+def test_director_prompt_tags_bubble_only_and_enforces_pacing_rules(tmp_path: Path):
+    manifest = _make_manifest(["001_01", "001_02"])
+    manifest.panels[1] = manifest.panels[1].model_copy(update={"is_bubble_only": True})
+    prompt_path = export_director_prompt(manifest, tmp_path / "p_bubble")
+    text = prompt_path.read_text(encoding="utf-8")
+    assert "001_02 (800x1000) [bubble-only: put in skip_panels]" in text
+    assert "is_hook" in text
+    assert "1-3 seconds" in text
+    assert "no single-bubble" in text.lower()
+    assert "cliffhanger" in text.lower()
+    assert "3-second" in text.lower()
+    assert "riser" not in text.lower()

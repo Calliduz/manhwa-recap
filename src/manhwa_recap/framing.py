@@ -74,7 +74,7 @@ def group_stacked_short_panels(segments: list[TimelineSegment]) -> list[list[Tim
 
     for seg in segments:
         if _is_stackable(seg):
-            if current and current[0].beat_id == seg.beat_id:
+            if current and current[0].beat_id == seg.beat_id and current[-1].panel_id != seg.panel_id:
                 current.append(seg)
             else:
                 if current:

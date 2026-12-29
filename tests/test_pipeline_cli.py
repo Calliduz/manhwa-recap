@@ -633,3 +633,49 @@ def test_pipeline_clean_work_removes_work_dir_only_when_enabled(tmp_path: Path, 
     assert out_clean.is_file() and verify_segment_file(out_clean)
     assert not work_clean.exists()
 
+
+def test_resolve_output_path_handles_directory(tmp_path: Path):
+    from manhwa_recap.pipeline import _resolve_output_path
+
+    src = tmp_path / "Chapter_21.cbz"
+    src.write_bytes(b"zip")
+    out_dir = tmp_path / "Downloads"
+    out_dir.mkdir()
+
+    cfg = RenderConfig(source=str(src), output=str(out_dir))
+    assert _resolve_output_path(cfg, "ch21") == (out_dir / "Chapter_21_9x16.mp4").resolve()
+
+    explicit_mp4 = out_dir / "custom.mp4"
+    cfg_file = RenderConfig(source=str(src), output=str(explicit_mp4))
+    assert _resolve_output_path(cfg_file, "ch21") == explicit_mp4.resolve()
+
+    # Remote URI fallback when output is a directory
+    cfg_remote = RenderConfig(source="https://example.com/opds/ch21", output=str(out_dir))
+    assert _resolve_output_path(cfg_remote, "ch21") == (out_dir / "ch21_9x16.mp4").resolve()
+
+
+def test_cli_bgm_db_argument(tmp_path: Path, monkeypatch):
+    ch = tmp_path / "ch01"
+    ch.mkdir()
+    captured: list[RenderConfig] = []
+
+    def fake_run(cfg: RenderConfig, progress_cb=None):
+        captured.append(cfg)
+        return tmp_path / "out.mp4"
+
+    monkeypatch.setattr("manhwa_recap.cli.run_pipeline", fake_run)
+    assert cli_main(["render", str(ch), "--bgm-db", "-28.5"]) == 0
+    assert len(captured) == 1
+    assert captured[0].bgm_volume_db == pytest.approx(-28.5)
+    assert captured[0].voice_speed == pytest.approx(1.0)
+    assert captured[0].max_panel_s == pytest.approx(3.0)
+
+    captured.clear()
+    assert cli_main(["render", str(ch), "--voice-speed", "1.2", "--max-panel-s", "2.5"]) == 0
+    assert len(captured) == 1
+    assert captured[0].bgm_volume_db == pytest.approx(-21.0)
+    assert captured[0].voice_speed == pytest.approx(1.2)
+    assert captured[0].max_panel_s == pytest.approx(2.5)
+
+
+

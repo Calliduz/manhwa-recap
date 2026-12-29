@@ -23,6 +23,7 @@ from manhwa_recap.audio import (
     build_mood_reactive_bgm,
     filter_sfx_events,
     master_audio_mix,
+    time_stretch_audio,
 )
 from manhwa_recap.captions import (
     CaptionRenderer,
@@ -155,12 +156,22 @@ def _char_weighted_words(text: str, start_s: float, end_s: float) -> list[WordTi
 
 
 def _resolve_output_path(cfg: RenderConfig, first_chapter_id: str) -> Path:
-    if cfg.output:
-        return Path(cfg.output).expanduser().resolve()
     src = Path(cfg.source).expanduser()
-    if src.exists():
-        stem = src.stem if src.is_file() else src.name
-        return (src.parent / f"{stem}_9x16.mp4").resolve()
+    if cfg.output:
+        out = Path(cfg.output).expanduser().resolve()
+        if out.is_dir() or out.suffix == "":
+            try:
+                stem = (src.stem if src.is_file() else src.name) if src.exists() else first_chapter_id
+            except OSError:
+                stem = first_chapter_id
+            return (out / f"{stem or first_chapter_id}_9x16.mp4").resolve()
+        return out
+    try:
+        if src.exists():
+            stem = src.stem if src.is_file() else src.name
+            return (src.parent / f"{stem}_9x16.mp4").resolve()
+    except OSError:
+        pass
     return (Path.cwd() / f"{first_chapter_id}_9x16.mp4").resolve()
 
 
@@ -333,6 +344,8 @@ def _checkpoint_valid(
         or meta.get("caption_style", "pill") != cfg.caption_style
         or meta.get("karaoke") != cfg.karaoke
         or meta.get("codec") != codec
+        or abs(float(meta.get("voice_speed", 1.0)) - cfg.voice_speed) > 1e-3
+        or abs(float(meta.get("max_panel_s", 3.0)) - cfg.max_panel_s) > 1e-3
     ):
         return None
     voice_path = Path(meta.get("voice_pcm_path", ""))
@@ -741,7 +754,16 @@ def _prepare_tts_chapter_audio(
             pcm = np.stack([pcm, pcm], axis=0)
         elif pcm.shape[0] == 1:
             pcm = np.repeat(pcm, 2, axis=0)
-        dur_s = float(pcm.shape[1]) / float(SAMPLE_RATE) if pcm.shape[1] > 0 else float(sb.duration_s)
+        orig_dur_s = float(pcm.shape[1]) / float(SAMPLE_RATE) if pcm.shape[1] > 0 else float(sb.duration_s)
+        time_scale = 1.0
+        if abs(cfg.voice_speed - 1.0) > 1e-3 and pcm.shape[1] > 0:
+            pcm = time_stretch_audio(pcm, cfg.voice_speed, sr=SAMPLE_RATE)
+            new_dur_s = float(pcm.shape[1]) / float(SAMPLE_RATE)
+            if orig_dur_s > 1e-6:
+                time_scale = new_dur_s / orig_dur_s
+            dur_s = new_dur_s
+        else:
+            dur_s = orig_dur_s
         pcm_parts.append(pcm)
         beat_durations.append((beat.id, cursor_s, dur_s))
 
@@ -751,8 +773,8 @@ def _prepare_tts_chapter_audio(
                 shifted = [
                     WordTiming(
                         text=w.text,
-                        start=cursor_s + float(w.start),
-                        end=cursor_s + float(w.end),
+                        start=cursor_s + float(w.start) * time_scale,
+                        end=cursor_s + float(w.end) * time_scale,
                     )
                     for w in sb.words
                 ]
@@ -776,8 +798,17 @@ def _prepare_byo_multi_chapter_audio(
     audio_path: Path,
     whisper_model: str,
     chapter_beat_sheets: list[tuple[str, BeatSheet]],
+    voice_speed: float = 1.0,
 ) -> dict[str, tuple[np.ndarray, list[tuple[str, float, float]], list[WordTiming]]]:
-    full_pcm, full_dur_s = decode_audio_stereo_44k(audio_path, trim_silence=False)
+    full_pcm, orig_dur_s = decode_audio_stereo_44k(audio_path, trim_silence=False)
+    time_scale = 1.0
+    if abs(voice_speed - 1.0) > 1e-3 and full_pcm.shape[1] > 0:
+        full_pcm = time_stretch_audio(full_pcm, voice_speed, sr=SAMPLE_RATE)
+        full_dur_s = float(full_pcm.shape[1]) / float(SAMPLE_RATE)
+        if orig_dur_s > 1e-6:
+            time_scale = full_dur_s / orig_dur_s
+    else:
+        full_dur_s = orig_dur_s
     combined_beats: list[Beat] = []
     origin: dict[str, tuple[str, Beat]] = {}
     for ch_id, bs in chapter_beat_sheets:
@@ -797,6 +828,17 @@ def _prepare_byo_multi_chapter_audio(
     }
     for ns_id, b_start, b_end, b_words in aligned:
         ch_id, orig_beat = origin[ns_id]
+        if abs(time_scale - 1.0) > 1e-6:
+            b_start = float(b_start) * time_scale
+            b_end = float(b_end) * time_scale
+            b_words = [
+                WordTiming(
+                    text=w.text,
+                    start=float(w.start) * time_scale,
+                    end=float(w.end) * time_scale,
+                )
+                for w in b_words
+            ]
         by_chapter[ch_id].append((orig_beat, b_start, b_end, b_words))
 
     output: dict[str, tuple[np.ndarray, list[tuple[str, float, float]], list[WordTiming]]] = {}
@@ -971,6 +1013,7 @@ def run_pipeline(
             audio_path=audio_p,
             whisper_model=cfg.whisper_model,
             chapter_beat_sheets=sheet_pairs,
+            voice_speed=cfg.voice_speed,
         )
 
     segment_paths: list[Path] = []
@@ -1141,6 +1184,9 @@ def run_pipeline(
             beat_durations,
             fps=cfg.fps,
             trans_frames=TRANS_FRAMES,
+            max_panel_frames=(
+                int(round(cfg.max_panel_s * cfg.fps)) if cfg.max_panel_s > 0.0 else None
+            ),
         )
 
         # Stage 4: Serialized ONNX layers (cinematic mode only).
@@ -1205,6 +1251,8 @@ def run_pipeline(
             "captions": cfg.captions,
             "caption_style": cfg.caption_style,
             "karaoke": cfg.karaoke,
+            "voice_speed": cfg.voice_speed,
+            "max_panel_s": cfg.max_panel_s,
             "duration_s": ch_dur_s,
             "n_frames": n_frames,
             "dominant_mood": dom_mood,
@@ -1256,13 +1304,16 @@ def run_pipeline(
     total_dur_s = voice_master.shape[1] / float(SAMPLE_RATE)
     dominant_series_mood = mood_votes.most_common(1)[0][0] if mood_votes else "tense"
     bgm_path = Path(cfg.bgm_path).expanduser() if cfg.bgm_path else None
-    bgm_stereo = build_mood_reactive_bgm(
-        bgm_path,
-        total_dur_s,
-        mood_spans=all_mood_spans,
-        default_mood=dominant_series_mood,
-        sr=SAMPLE_RATE,
-    )
+    if cfg.bgm_volume_db <= -60.0:
+        bgm_stereo = np.zeros((2, max(1, voice_master.shape[1])), dtype=np.float32)
+    else:
+        bgm_stereo = build_mood_reactive_bgm(
+            bgm_path,
+            total_dur_s,
+            mood_spans=all_mood_spans,
+            default_mood=dominant_series_mood,
+            sr=SAMPLE_RATE,
+        )
     sfx_to_mix = filter_sfx_events(all_sfx, mode=cfg.mode)
     mixed_audio = master_audio_mix(
         voice_master,
@@ -1270,6 +1321,7 @@ def run_pipeline(
         sfx_to_mix,
         sr=SAMPLE_RATE,
         normalize_voice=True,
+        bgm_target_lufs=cfg.bgm_volume_db,
     )
 
     concat_segments_mux_audio(segment_paths, mixed_audio, out_mp4, sr=SAMPLE_RATE, faststart=True)

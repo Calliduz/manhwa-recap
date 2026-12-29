@@ -552,3 +552,84 @@ def test_chunked_long_audio_mastering_paths(tmp_path: Path):
     assert np.isfinite(mixed).all()
     assert float(np.max(np.abs(mixed))) <= PEAK_LIMIT + 1e-5
 
+
+def test_master_bgm_track_and_balanced_voice_bgm_mix():
+    from manhwa_recap.audio import (
+        TARGET_BGM_LUFS,
+        TARGET_VOICE_LUFS,
+        _synthesize_procedural_bgm,
+        master_bgm_track,
+        measure_lufs,
+    )
+
+    sr = 44100
+    t = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+    bed_wave = (
+        np.sin(2.0 * np.pi * 220.0 * t)
+        + 0.5 * np.sin(2.0 * np.pi * 440.0 * t)
+        + 0.25 * np.sin(2.0 * np.pi * 880.0 * t)
+    ).astype(np.float32)
+    hot = np.stack([0.85 * bed_wave, 0.85 * bed_wave], axis=0)
+    quiet = np.stack([0.02 * bed_wave, 0.02 * bed_wave], axis=0)
+
+    hot_m = master_bgm_track(hot, sr=sr, target_lufs=TARGET_BGM_LUFS)
+    quiet_m = master_bgm_track(quiet, sr=sr, target_lufs=TARGET_BGM_LUFS)
+    assert TARGET_BGM_LUFS - 1.5 <= measure_lufs(hot_m, sr=sr) <= TARGET_BGM_LUFS + 1.5
+    assert TARGET_BGM_LUFS - 1.5 <= measure_lufs(quiet_m, sr=sr) <= TARGET_BGM_LUFS + 1.5
+
+    muted = master_bgm_track(hot, sr=sr, target_lufs=-60.0)
+    assert float(np.max(np.abs(muted))) == 0.0
+
+    # Procedural BGM has audible mid-range harmonic energy across moods
+    for mood in ("tense", "action", "calm", "somber", "reveal"):
+        proc = _synthesize_procedural_bgm(4.0, mood, sr)
+        spec = np.abs(np.fft.rfft(proc[0]))
+        freqs = np.fft.rfftfreq(proc.shape[1], d=1.0 / sr)
+        mid_energy = float(np.mean(spec[(freqs >= 200.0) & (freqs <= 1600.0)] ** 2))
+        assert mid_energy > 0.01
+
+    # Full mix keeps voice at -14 LUFS and ducked BGM well below voice while audible
+    voice_wave = (
+        0.25 * np.sin(2.0 * np.pi * 300.0 * t)
+        + 0.12 * np.sin(2.0 * np.pi * 1200.0 * t)
+    ).astype(np.float32)
+    voice = np.stack([voice_wave, voice_wave], axis=0)
+    bgm_raw = _synthesize_procedural_bgm(2.0, "tense", sr)
+    voice_m = master_audio_mix(
+        voice, np.zeros_like(bgm_raw), [], sr=sr, normalize_voice=True, bgm_target_lufs=-60.0
+    )
+    full_m = master_audio_mix(
+        voice, bgm_raw, [], sr=sr, normalize_voice=True, bgm_target_lufs=TARGET_BGM_LUFS
+    )
+    bgm_only = full_m - voice_m
+    v_lufs = measure_lufs(voice_m, sr=sr)
+    b_lufs = measure_lufs(bgm_only, sr=sr)
+    assert TARGET_VOICE_LUFS - 1.5 <= v_lufs <= TARGET_VOICE_LUFS + 1.5
+    assert -40.0 <= b_lufs <= v_lufs - 14.0
+
+
+def test_time_stretch_audio_preserves_stereo_and_scales_duration():
+    from manhwa_recap.audio import time_stretch_audio
+
+    sr = 44100
+    t = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+    stereo = np.stack(
+        [0.4 * np.sin(2.0 * np.pi * 440.0 * t), 0.2 * np.sin(2.0 * np.pi * 660.0 * t)],
+        axis=0,
+    )
+
+    same = time_stretch_audio(stereo, 1.0, sr=sr)
+    assert same.shape == stereo.shape
+    assert np.allclose(same, stereo)
+
+    faster = time_stretch_audio(stereo, 1.25, sr=sr)
+    assert faster.dtype == np.float32
+    assert faster.shape[0] == 2
+    assert np.isfinite(faster).all()
+    ratio = stereo.shape[1] / float(faster.shape[1])
+    assert 1.18 <= ratio <= 1.32
+
+    with pytest.raises(ValueError, match="speed"):
+        time_stretch_audio(stereo, 3.0, sr=sr)
+
+

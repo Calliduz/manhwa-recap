@@ -237,3 +237,47 @@ def test_slice_chapter_skip_director_assets_keeps_identical_panels(tmp_path: Pat
     assert not (fast_out / "director_panels").exists()
     assert not (fast_out / "sheets").exists()
 
+
+def test_is_bubble_only_panel_flags_text_and_bubbles_but_keeps_art(tmp_path: Path):
+    from manhwa_recap.slicer import _is_bubble_only_panel
+
+    # 1. White speech bubble with black outline & text on white gutter
+    b_white = np.full((600, 600, 3), 255, dtype=np.uint8)
+    cv2.ellipse(b_white, (300, 300), (170, 110), 0, 0, 360, (255, 255, 255), -1)
+    cv2.ellipse(b_white, (300, 300), (170, 110), 0, 0, 360, (20, 20, 20), 4)
+    cv2.putText(b_white, "WAIT!", (220, 315), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (15, 15, 15), 4, cv2.LINE_AA)
+    assert _is_bubble_only_panel(b_white) is True
+
+    # 2. White speech bubble on black gutter
+    b_black = np.zeros((600, 600, 3), dtype=np.uint8)
+    cv2.ellipse(b_black, (300, 300), (180, 110), 0, 0, 360, (252, 252, 252), -1)
+    cv2.putText(b_black, "NO!", (240, 315), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (15, 15, 15), 4, cv2.LINE_AA)
+    assert _is_bubble_only_panel(b_black) is True
+
+    # 3. Floating dark text on white gutter
+    floating = np.full((420, 600, 3), 255, dtype=np.uint8)
+    cv2.putText(floating, "THREE DAYS LATER", (80, 220), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (20, 20, 20), 4, cv2.LINE_AA)
+    assert _is_bubble_only_panel(floating) is True
+
+    # 4. Flat single-color rectangular narration box on white gutter
+    narr = np.full((460, 640, 3), 255, dtype=np.uint8)
+    cv2.rectangle(narr, (100, 130), (540, 330), (30, 30, 34), -1)
+    cv2.putText(narr, "He never returned.", (145, 240), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (240, 240, 240), 2, cv2.LINE_AA)
+    assert _is_bubble_only_panel(narr) is True
+
+    # 5. Real colored textured art panel must NOT be flagged
+    art = np.full((600, 600, 3), 255, dtype=np.uint8)
+    _draw_textured_block(art, 20, 580, (30, 30, 50))
+    assert _is_bubble_only_panel(art) is False
+
+    # End-to-end slice marks bubble-only panel in manifest
+    in_dir = tmp_path / "ch_bubbles"
+    in_dir.mkdir()
+    cv2.imwrite(str(in_dir / "001.png"), art)
+    cv2.imwrite(str(in_dir / "002.png"), np.full((40, 600, 3), 255, dtype=np.uint8))
+    cv2.imwrite(str(in_dir / "003.png"), b_white)
+    manifest = slice_chapter(in_dir, tmp_path / "out_bubbles", chapter_id="ch_bubbles")
+    assert len(manifest.panels) == 2
+    assert manifest.panels[0].is_bubble_only is False
+    assert manifest.panels[1].is_bubble_only is True
+

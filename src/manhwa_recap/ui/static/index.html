@@ -479,6 +479,26 @@
                   <summary>Preview voiceover text</summary>
                   <textarea id="vo-script-preview" class="code-input" readonly rows="4" style="margin-top:8px;"></textarea>
                 </details>
+                <div class="sub-block" style="margin-top:10px;">
+                  <label class="sub-title" for="ai-studio-style-prompt">AI Studio voice style instructions</label>
+                  <textarea id="ai-studio-style-prompt" class="code-input" readonly rows="3">Read aloud as an energetic, fast-paced YouTube manhwa recap narrator. Keep a brisk, punchy rhythm (~1.15x normal speed) with minimal pauses between sentences, sharp urgency on the opening hook and fight scenes, and a crisp drop in tone on major reveals. Never drag out sentences or sound slow.</textarea>
+                  <div class="prompt-actions">
+                    <span class="copy-wrap">
+                      <button type="button" class="compact copy-button" data-copy-target="ai-studio-style-prompt" aria-label="Copy AI Studio style prompt">
+                        <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="11" height="11" rx="2"/>
+                          <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+                        </svg>
+                        <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                        </svg>
+                        <span>Copy AI Studio Style Prompt</span>
+                      </button>
+                      <span class="copy-tip" role="status"></span>
+                    </span>
+                  </div>
+                  <span class="inline-note">Paste into Style Instructions in aistudio.google.com for brisk recap pacing.</span>
+                </div>
               </div>
             </section>
 
@@ -570,6 +590,30 @@
               </div>
 
               <div class="sub-block">
+                <span class="sub-title">Voice pace</span>
+                <div class="bgm-level-row">
+                  <label class="field-label" for="voice-speed">Voice speed</label>
+                  <input
+                    type="range"
+                    id="voice-speed"
+                    class="studio-slider"
+                    min="1.00"
+                    max="1.35"
+                    step="0.05"
+                    value="1.00"
+                    aria-valuetext="1.00x"
+                  >
+                  <output id="voice-speed-readout" class="inline-note mono bgm-readout" for="voice-speed">1.00×</output>
+                </div>
+                <div class="preset-chip-row" role="group" aria-label="Voice speed presets">
+                  <button type="button" class="compact ghost preset-chip" data-voice-speed="1.00" aria-pressed="true">Normal 1.00×</button>
+                  <button type="button" class="compact ghost preset-chip" data-voice-speed="1.15" aria-pressed="false">Brisk 1.15×</button>
+                  <button type="button" class="compact ghost preset-chip" data-voice-speed="1.25" aria-pressed="false">Fast 1.25×</button>
+                </div>
+                <span class="inline-note">Pitch-preserving speed boost. Try 1.15× if your AI Studio voiceover sounds slow.</span>
+              </div>
+
+              <div class="sub-block">
                 <span class="sub-title">Background music (optional)</span>
                 <div class="input-row">
                   <button type="button" class="compact" id="bgm-btn">Choose BGM track</button>
@@ -577,6 +621,30 @@
                   <span id="bgm-label" class="inline-note mono" style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis;">Auto mood-reactive bed</span>
                   <button type="button" class="compact ghost" id="bgm-clear-btn" hidden>Clear</button>
                 </div>
+                <div class="bgm-level-row">
+                  <label class="field-label" for="bgm-volume-db">BGM level</label>
+                  <input
+                    type="range"
+                    id="bgm-volume-db"
+                    class="studio-slider"
+                    min="-36"
+                    max="-14"
+                    step="1"
+                    value="-21"
+                    aria-valuetext="-21 dB"
+                  >
+                  <output id="bgm-volume-readout" class="inline-note mono bgm-readout" for="bgm-volume-db">-21 dB</output>
+                  <label class="check-label bgm-mute-label">
+                    <input type="checkbox" id="opt-bgm-mute">
+                    Mute
+                  </label>
+                </div>
+                <div class="preset-chip-row" role="group" aria-label="BGM loudness presets">
+                  <button type="button" class="compact ghost preset-chip" data-bgm-db="-25" aria-pressed="false">Subtle -25 dB</button>
+                  <button type="button" class="compact ghost preset-chip" data-bgm-db="-21" aria-pressed="true">Balanced -21 dB</button>
+                  <button type="button" class="compact ghost preset-chip" data-bgm-db="-18" aria-pressed="false">Punchy -18 dB</button>
+                </div>
+                <span class="inline-note">Normalized to target LUFS and ducked ~9 dB under voiceover (-21 dB recommended).</span>
               </div>
             </section>
 

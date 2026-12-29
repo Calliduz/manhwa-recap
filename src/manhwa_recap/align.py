@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import logging
+import math
 from pathlib import Path
 import re
 
@@ -309,6 +310,20 @@ def _default_camera(panel: PanelInfo | None) -> CameraMove:
     return "gentle_in"
 
 
+def _subcut_camera(base_cam: CameraMove, pinfo: PanelInfo, sub_idx: int) -> CameraMove:
+    if sub_idx <= 0:
+        return base_cam
+    if pinfo.is_card:
+        cycle: list[CameraMove] = ["card_zoom", "gentle_in"]
+    elif base_cam == "pan_down":
+        cycle = ["pan_down", "punch_in", "drift_right", "zoom_out"]
+    elif base_cam == "punch_in":
+        cycle = ["punch_in", "drift_right", "zoom_out", "gentle_in"]
+    else:
+        cycle = ["gentle_in", "punch_in", "drift_left", "zoom_out"]
+    return cycle[sub_idx % len(cycle)]
+
+
 def _allocate_slot_lengths(
     total_frames: int,
     weights: list[float],
@@ -351,6 +366,7 @@ def build_timeline(
     fps: int = 24,
     trans_frames: int = 6,
     min_panel_frames: int = 24,
+    max_panel_frames: int | None = None,
 ) -> list[TimelineSegment]:
     """Build a zero-drift frame-locked timeline with proportional panel weighting.
 
@@ -362,11 +378,12 @@ def build_timeline(
     Consecutive segments overlap by exactly ``trans_frames`` frames (clamped to neighbor
     slot lengths when necessary) so the final segment ends strictly on ``round(end_s * fps)``.
     """
-    panel_map = {panel.id: panel for panel in manifest.panels if panel.path}
-    last_valid_panel: PanelInfo | None = next(
-        (panel for panel in manifest.panels if panel.path),
-        None,
-    )
+    all_with_path = [panel for panel in manifest.panels if panel.path]
+    art_panels = [panel for panel in all_with_path if not panel.is_bubble_only]
+    bubble_only_ids = {panel.id for panel in manifest.panels if panel.is_bubble_only}
+    usable_panels = art_panels if art_panels else all_with_path
+    panel_map = {panel.id: panel for panel in usable_panels}
+    last_valid_panel: PanelInfo | None = usable_panels[0] if usable_panels else None
     dur_map = {bid: (float(start_s), float(dur_s)) for bid, start_s, dur_s in beat_durations}
 
     pending: list[tuple[TimelineSegment, int]] = []  # (segment, non_overlap_slot_len)
@@ -384,6 +401,14 @@ def build_timeline(
 
         valid_pairs: list[tuple[str, PanelInfo]] = []
         for pid in beat.panels:
+            if pid in bubble_only_ids and art_panels:
+                logger.info(
+                    "Skipping bubble-only panel '%s' in beat '%s' of chapter '%s'.",
+                    pid,
+                    beat.id,
+                    manifest.chapter_id,
+                )
+                continue
             pinfo = panel_map.get(pid)
             if pinfo is None:
                 logger.warning(
@@ -428,23 +453,34 @@ def build_timeline(
                 else (list(beat.sfx) if p_idx == 0 else [])
             )
 
-            seg = TimelineSegment(
-                beat_id=beat.id,
-                panel_id=pid,
-                start_frame=cur_frame,
-                n_frames=slot_len,
-                mood=beat.mood,
-                camera=camera,
-                vfx=vfx,
-                sfx=sfx,
-                is_card=pinfo.is_card,
-                panel_path=pinfo.path,
-                width=pinfo.width,
-                height=pinfo.height,
-            )
-            pending.append((seg, slot_len))
+            if (
+                max_panel_frames is not None
+                and max_panel_frames >= min_panel_frames
+                and slot_len > max_panel_frames
+            ):
+                n_cuts = max(2, int(math.ceil(slot_len / float(max_panel_frames))))
+                sub_lengths = _allocate_slot_lengths(slot_len, [1.0] * n_cuts, min_panel_frames)
+            else:
+                sub_lengths = [slot_len]
+
+            for sub_idx, sub_len in enumerate(sub_lengths):
+                seg = TimelineSegment(
+                    beat_id=beat.id,
+                    panel_id=pid,
+                    start_frame=cur_frame,
+                    n_frames=sub_len,
+                    mood=beat.mood,
+                    camera=_subcut_camera(camera, pinfo, sub_idx),
+                    vfx=vfx,
+                    sfx=sfx if sub_idx == 0 else [],
+                    is_card=pinfo.is_card,
+                    panel_path=pinfo.path,
+                    width=pinfo.width,
+                    height=pinfo.height,
+                )
+                pending.append((seg, sub_len))
+                cur_frame += sub_len
             last_valid_panel = pinfo
-            cur_frame += slot_len
         cursor_frame = cur_frame
 
     # Add transition overlap to non-final segments when adjacent without shifting cut boundaries.
