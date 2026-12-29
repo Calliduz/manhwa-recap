@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,7 @@ from manhwa_recap.encoder import (
     StreamingVideoWriter,
     concat_segments_mux_audio,
     probe_h264_encoder,
+    probe_segment_frame_count,
     verify_segment_file,
 )
 from manhwa_recap.framing import (
@@ -66,6 +68,13 @@ from manhwa_recap.onnx_layers import prepare_chapter_layers
 from manhwa_recap.renderer_gl import GLRenderer, create_renderer
 from manhwa_recap.slicer import slice_chapter
 from manhwa_recap.sources import SourceRegistry
+from manhwa_recap.storage import (
+    InsufficientDiskSpaceError,
+    _estimate_source_bytes,
+    ensure_sufficient_storage,
+    estimate_mux_storage,
+    estimate_render_storage,
+)
 from manhwa_recap.tts import (
     SAMPLE_RATE,
     SynthesizedBeat,
@@ -376,6 +385,43 @@ def _obtain_beat_sheet(
     return beat_sheet
 
 
+def _fit_voice_pcm_samples(
+    voice_pcm: np.ndarray,
+    target_samples: int,
+    sr: int = SAMPLE_RATE,
+) -> np.ndarray:
+    """Normalize stereo float32 PCM and pad/trim to exactly ``target_samples``."""
+    target = max(0, int(target_samples))
+    arr = np.asarray(voice_pcm, dtype=np.float32)
+    if arr.size == 0:
+        return np.zeros((2, target), dtype=np.float32)
+    if arr.ndim == 1:
+        arr = np.stack([arr, arr], axis=0)
+    elif arr.shape[0] == 1:
+        arr = np.repeat(arr, 2, axis=0)
+    elif arr.shape[0] > 2:
+        arr = arr[:2, :]
+
+    cur = arr.shape[1]
+    if cur == target:
+        return np.ascontiguousarray(arr, dtype=np.float32)
+    if cur < target:
+        pad = np.zeros((2, target - cur), dtype=np.float32)
+        return np.ascontiguousarray(np.concatenate([arr, pad], axis=1), dtype=np.float32)
+
+    trimmed = np.ascontiguousarray(arr[:, :target].copy(), dtype=np.float32)
+    if target > 0 and float(np.max(np.abs(trimmed[:, -min(target, 16) :]))) > 1e-4:
+        fade_len = min(target, max(1, int(round(0.002 * sr))))
+        trimmed[:, -fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)[np.newaxis, :]
+    return trimmed
+
+
+def _resolved_audio_source_str(cfg: RenderConfig) -> str:
+    if not cfg.audio_path:
+        return ""
+    return str(Path(cfg.audio_path).expanduser().resolve())
+
+
 def _checkpoint_valid(
     *,
     seg_mp4: Path,
@@ -406,6 +452,14 @@ def _checkpoint_valid(
         or abs(float(meta.get("voice_speed", 1.0)) - cfg.voice_speed) > 1e-3
         or abs(float(meta.get("max_panel_s", 3.0)) - cfg.max_panel_s) > 1e-3
     ):
+        return None
+    if "tts_provider" in meta and meta.get("tts_provider") != cfg.tts_provider:
+        return None
+    if "tts_voice" in meta and str(meta.get("tts_voice") or "") != str(cfg.tts_voice or ""):
+        return None
+    if "tts_model" in meta and str(meta.get("tts_model") or "") != str(cfg.tts_model or ""):
+        return None
+    if "audio_path" in meta and str(meta.get("audio_path") or "") != _resolved_audio_source_str(cfg):
         return None
     voice_path = Path(meta.get("voice_pcm_path", ""))
     if not voice_path.is_file():
@@ -582,7 +636,7 @@ def _render_chapter_segment(
     eta_tracker: _EtaTracker | None = None,
     renderer: Any | None = None,
 ) -> int:
-    total_frames = max(1, int(round(chapter_dur_s * cfg.fps)))
+    total_frames = max(1, int(math.ceil(chapter_dur_s * cfg.fps - 1e-9)))
     chunks = chunk_captions(chapter_words) if (cfg.captions and chapter_words) else []
     caption_renderer = (
         CaptionRenderer(chunks, width=width, height=height, style=cfg.caption_style)
@@ -1047,7 +1101,6 @@ def run_pipeline(
             )
 
     out_mp4 = _resolve_output_path(cfg, chapters[0].id)
-    out_mp4.parent.mkdir(parents=True, exist_ok=True)
     work_dir = (
         Path(cfg.work_dir).expanduser().resolve()
         if cfg.work_dir
@@ -1060,6 +1113,62 @@ def run_pipeline(
     segments_dir = work_dir / "segments"
     audio_dir = work_dir / "audio"
     onnx_cache_dir = work_dir / "onnx_cache"
+
+    used_slugs: set[str] = set()
+    chapter_slugs = [_safe_slug(ch.id, used_slugs) for ch in chapters]
+
+    if not cfg.skip_storage_check:
+        completed_chapters = 0
+        completed_seg_bytes = 0
+        completed_dur_s = 0.0
+        if cfg.resume and segments_dir.is_dir():
+            for slug in chapter_slugs:
+                seg_mp4 = segments_dir / f"{slug}.mp4"
+                meta_path = segments_dir / f"{slug}.meta.json"
+                done_path = segments_dir / f"{slug}.done"
+                meta = _checkpoint_valid(
+                    seg_mp4=seg_mp4,
+                    meta_path=meta_path,
+                    done_path=done_path,
+                    width=width,
+                    height=height,
+                    fps=cfg.fps,
+                    mode=cfg.mode,
+                    codec=codec,
+                    cfg=cfg,
+                )
+                if meta is not None:
+                    completed_chapters += 1
+                    try:
+                        completed_seg_bytes += int(seg_mp4.stat().st_size)
+                    except OSError:
+                        pass
+                    completed_dur_s += float(meta.get("duration_s", 0.0) or 0.0)
+        storage_est = estimate_render_storage(
+            cfg,
+            chapter_count=len(chapters),
+            output_path=out_mp4,
+            work_dir=work_dir,
+            completed_chapters=completed_chapters,
+            completed_segment_bytes=completed_seg_bytes,
+            completed_duration_s=completed_dur_s,
+            source_bytes=_estimate_source_bytes(cfg.source),
+        )
+        ensure_sufficient_storage(storage_est, stage="preflight")
+        _emit(
+            ProgressEvent(
+                stage="preflight",
+                message=storage_est.summary,
+                current=0,
+                total=len(chapters),
+                elapsed_s=time.monotonic() - start_clock,
+                chapter_index=0,
+                chapter_total=len(chapters),
+                progress=0.01,
+            )
+        )
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
     for d in (raw_root, sliced_root, director_root, tts_cache_dir, segments_dir, audio_dir):
         d.mkdir(parents=True, exist_ok=True)
 
@@ -1068,9 +1177,6 @@ def run_pipeline(
     extra_pron_path = Path(cfg.pronunciations_path).expanduser() if cfg.pronunciations_path else None
     if extra_pron_path is not None and not extra_pron_path.is_file():
         raise FileNotFoundError(f"Pronunciations file not found: {extra_pron_path}")
-
-    used_slugs: set[str] = set()
-    chapter_slugs = [_safe_slug(ch.id, used_slugs) for ch in chapters]
 
     # If BYO audio is provided, prepare slice + director sheets upfront so we align once.
     byo_prepared: dict[str, tuple[np.ndarray, list[tuple[str, float, float]], list[WordTiming]]] = {}
@@ -1132,6 +1238,8 @@ def run_pipeline(
     all_sfx: list[tuple[float, str]] = []
     all_mood_spans: list[tuple[float, float, str]] = []
     mood_votes: Counter[str] = Counter()
+    cum_video_frames = 0
+    cum_audio_samples = 0
     global_time_offset_s = 0.0
     rolling_recap = ""
     n_ch = len(chapters)
@@ -1251,7 +1359,16 @@ def run_pipeline(
                 )
                 if meta is not None:
                     ch_voice = np.load(str(meta["voice_pcm_path"]))
-                    ch_dur_s = float(meta["duration_s"])
+                    ch_n_frames = int(meta.get("n_frames") or 0)
+                    if ch_n_frames <= 0:
+                        ch_n_frames = probe_segment_frame_count(seg_mp4)
+                    if ch_n_frames <= 0:
+                        ch_n_frames = max(1, int(round(float(meta["duration_s"]) * cfg.fps)))
+                    cum_video_frames += ch_n_frames
+                    target_cum_samples = int(round((cum_video_frames / float(cfg.fps)) * SAMPLE_RATE))
+                    target_ch_samples = max(0, target_cum_samples - cum_audio_samples)
+                    ch_voice = _fit_voice_pcm_samples(ch_voice, target_ch_samples, sr=SAMPLE_RATE)
+                    ch_dur_s = ch_voice.shape[1] / float(SAMPLE_RATE)
                     ch_words = [
                         WordTiming(
                             text=w["text"],
@@ -1287,7 +1404,8 @@ def run_pipeline(
                     all_voice_pcms.append(ch_voice)
                     all_words.extend(ch_words)
                     all_sfx.extend(ch_sfx)
-                    global_time_offset_s += ch_dur_s
+                    cum_audio_samples += ch_voice.shape[1]
+                    global_time_offset_s = cum_audio_samples / float(SAMPLE_RATE)
                     _emit(
                         ProgressEvent(
                             stage="resume",
@@ -1488,6 +1606,12 @@ def run_pipeline(
             if not verify_segment_file(seg_mp4):
                 raise RuntimeError(f"Rendered segment failed integrity check: {seg_mp4}")
 
+            cum_video_frames += n_frames
+            target_cum_samples = int(round((cum_video_frames / float(cfg.fps)) * SAMPLE_RATE))
+            target_ch_samples = max(0, target_cum_samples - cum_audio_samples)
+            ch_voice = _fit_voice_pcm_samples(ch_voice, target_ch_samples, sr=SAMPLE_RATE)
+            ch_dur_s = ch_voice.shape[1] / float(SAMPLE_RATE)
+
             tmp_npy = voice_npy.with_suffix(".tmp.npy")
             with open(tmp_npy, "wb") as fh:
                 np.save(fh, ch_voice)
@@ -1509,6 +1633,10 @@ def run_pipeline(
                 "karaoke": cfg.karaoke,
                 "voice_speed": cfg.voice_speed,
                 "max_panel_s": cfg.max_panel_s,
+                "tts_provider": cfg.tts_provider,
+                "tts_voice": cfg.tts_voice or "",
+                "tts_model": cfg.tts_model or "",
+                "audio_path": _resolved_audio_source_str(cfg),
                 "duration_s": ch_dur_s,
                 "n_frames": n_frames,
                 "dominant_mood": dom_mood,
@@ -1538,7 +1666,8 @@ def run_pipeline(
                 for w in ch_words
             )
             all_sfx.extend((global_time_offset_s + t_s, cue) for t_s, cue in ch_sfx)
-            global_time_offset_s += ch_dur_s
+            cum_audio_samples += ch_voice.shape[1]
+            global_time_offset_s = cum_audio_samples / float(SAMPLE_RATE)
     finally:
         prefetch_abort.set()
         if prefetched_fut is not None:
@@ -1591,6 +1720,10 @@ def run_pipeline(
         normalize_voice=True,
         bgm_target_lufs=cfg.bgm_volume_db,
     )
+
+    if not cfg.skip_storage_check:
+        mux_est = estimate_mux_storage(segment_paths, total_dur_s, out_mp4)
+        ensure_sufficient_storage(mux_est, stage="mux")
 
     concat_segments_mux_audio(segment_paths, mixed_audio, out_mp4, sr=SAMPLE_RATE, faststart=True)
 

@@ -122,6 +122,9 @@ def _find_best_window_match(
     btoks: list[str],
     norm_words: list[str],
     cursor: int,
+    *,
+    extra_lookahead: int = 0,
+    strict: bool = False,
 ) -> tuple[int, int] | None:
     """Locate the earliest strong dense cluster of matching tokens at or after ``cursor``."""
     m = len(btoks)
@@ -129,7 +132,8 @@ def _find_best_window_match(
     if m == 0 or cursor >= n:
         return None
 
-    lookahead = 8 if m == 1 else max(m * 6, m + 40)
+    base_lookahead = 8 if m == 1 else max(m * 6, m + 40)
+    lookahead = base_lookahead + max(0, int(extra_lookahead))
     win_end = min(n, cursor + lookahead)
     window = norm_words[cursor:win_end]
 
@@ -150,7 +154,7 @@ def _find_best_window_match(
             clusters.append([(b_start, b_end)])
 
     best_span: tuple[int, int] | None = None
-    best_score = -1
+    best_score = -1e9
 
     for cluster in clusters:
         matched = sum(e - s for s, e in cluster)
@@ -165,7 +169,9 @@ def _find_best_window_match(
         )
 
         accepted = False
-        if m == 1:
+        if strict:
+            accepted = matched >= min(m, 3) and coverage >= 0.55 and non_stop
+        elif m == 1:
             accepted = matched == 1
         elif m == 2:
             accepted = (longest >= 2) or (matched >= 1 and non_stop)
@@ -179,9 +185,10 @@ def _find_best_window_match(
         if not accepted:
             continue
 
-        # Prefer highest matched token count; break ties by earliest anchor position.
-        if matched > best_score:
-            best_score = matched
+        # Prefer highest matched token count with a gentle bias toward earlier anchors.
+        score = float(matched) - 0.015 * (first_rel / float(max(1, m)))
+        if score > best_score:
+            best_score = score
             best_span = (cursor + first_rel, cursor + last_rel)
 
     return best_span
@@ -216,11 +223,23 @@ def align_byo_audio(
 
     anchors: list[tuple[int, int] | None] = []
     cursor = 0
+    unmatched_tokens = 0
     for btoks in beat_tokens:
         span = _find_best_window_match(btoks, norm_words, cursor)
+        if span is None and unmatched_tokens > 0:
+            span = _find_best_window_match(
+                btoks,
+                norm_words,
+                cursor,
+                extra_lookahead=unmatched_tokens * 3 + 80,
+                strict=unmatched_tokens >= 20,
+            )
         anchors.append(span)
         if span is not None:
             cursor = span[1]
+            unmatched_tokens = 0
+        else:
+            unmatched_tokens += len(btoks)
 
     n_beats = len(beat_sheet.beats)
     results: list[tuple[str, float, float, list[WordTiming]] | None] = [None] * n_beats

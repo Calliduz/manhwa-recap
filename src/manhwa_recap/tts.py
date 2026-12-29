@@ -160,25 +160,73 @@ def _run_coro(coro: Any) -> Any:
         return pool.submit(asyncio.run, coro).result()
 
 
-def _character_weighted_timings(text: str, duration_s: float) -> list[WordTiming]:
-    """Fallback word timestamps distributed proportionally by character count."""
+def _character_weighted_timings(
+    text: str,
+    duration_s: float,
+    *,
+    speech_start_s: float = 0.0,
+    speech_end_s: float | None = None,
+) -> list[WordTiming]:
+    """Fallback word timestamps weighted by character count and interior punctuation pauses."""
     tokens = [tok for tok in text.split() if tok]
     if not tokens or duration_s <= 0.0:
         return []
 
-    weights = [max(1, len(tok)) for tok in tokens]
-    total = float(sum(weights))
-    elapsed = 0.0
+    start_s = max(0.0, min(float(duration_s), float(speech_start_s)))
+    end_s = float(duration_s) if speech_end_s is None else max(start_s, min(float(duration_s), float(speech_end_s)))
+    span_s = end_s - start_s
+    if span_s <= 0.0:
+        return [WordTiming(text=tok, start=round(start_s, 4), end=round(start_s, 4)) for tok in tokens]
+
+    closing_wrappers = "\"'”’)]}»"
+    word_weights: list[float] = []
+    pause_weights: list[float] = []
+    last_idx = len(tokens) - 1
+
+    for idx, tok in enumerate(tokens):
+        core = re.sub(r"[^\w]", "", tok)
+        w = float(max(1, len(core) if core else len(tok)))
+        p = 0.0
+        if idx < last_idx:
+            tail = tok.strip().rstrip(closing_wrappers)
+            if tail:
+                last_ch = tail[-1]
+                if last_ch in ".!?—":
+                    p = 5.0
+                elif last_ch in ",;:":
+                    p = 2.0
+        word_weights.append(w)
+        pause_weights.append(p)
+
+    total = sum(word_weights) + sum(pause_weights)
+    elapsed = start_s
     timings: list[WordTiming] = []
-    for idx, (tok, w) in enumerate(zip(tokens, weights)):
-        start = elapsed
-        if idx == len(tokens) - 1:
-            end = duration_s
+    for idx, (tok, w, p) in enumerate(zip(tokens, word_weights, pause_weights)):
+        ws = elapsed
+        w_dur = (w / total) * span_s
+        p_dur = (p / total) * span_s
+        if idx == last_idx:
+            we = end_s
         else:
-            elapsed += (w / total) * duration_s
-            end = elapsed
-        timings.append(WordTiming(text=tok, start=round(start, 4), end=round(max(start, end), 4)))
+            we = ws + w_dur
+            elapsed = we + p_dur
+        timings.append(WordTiming(text=tok, start=round(ws, 4), end=round(max(ws, we), 4)))
     return timings
+
+
+def _detect_speech_bounds(pcm: np.ndarray, duration_s: float) -> tuple[float, float]:
+    """Return active ``(speech_start_s, speech_end_s)`` inside decoded stereo PCM."""
+    if pcm.shape[1] == 0 or duration_s <= 0.0:
+        return 0.0, max(0.0, duration_s)
+    env = np.max(np.abs(pcm), axis=0)
+    active = np.flatnonzero(env >= _SILENCE_THRESHOLD)
+    if active.size == 0:
+        return 0.0, duration_s
+    s_start = float(active[0]) / float(SAMPLE_RATE)
+    s_end = float(active[-1] + 1) / float(SAMPLE_RATE)
+    if s_end <= s_start:
+        return 0.0, duration_s
+    return max(0.0, min(duration_s, s_start)), max(0.0, min(duration_s, s_end))
 
 
 def _shift_word_timings(
@@ -809,7 +857,13 @@ def synthesize_chapter(
         if raw_words:
             words = _shift_word_timings(raw_words, trim_lead_s, duration_s)
         else:
-            words = _character_weighted_timings(display_text, duration_s)
+            sp_start, sp_end = _detect_speech_bounds(pcm, duration_s)
+            words = _character_weighted_timings(
+                display_text,
+                duration_s,
+                speech_start_s=sp_start,
+                speech_end_s=sp_end,
+            )
 
         results.append(
             SynthesizedBeat(

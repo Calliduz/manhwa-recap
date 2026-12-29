@@ -841,4 +841,216 @@ def test_pipeline_reuses_renderer_and_prefetches_next_chapter(tmp_path: Path, mo
     assert ch2_synth_during_ch1_render["overlap"] is True
 
 
+def test_concat_segments_mux_audio_zero_drift_multi_segment(tmp_path: Path):
+    """Multi-segment concat of B-frame H.264 segments must stay locked to frame 0 PTS with zero drift."""
+    for frame_counts in ([24] * 10, [1, 24, 2, 24, 12, 3, 24]):
+        segs: list[Path] = []
+        for idx, nf in enumerate(frame_counts):
+            seg = tmp_path / f"zd_{len(frame_counts)}_{idx}.mp4"
+            with StreamingVideoWriter(
+                seg, 128, 128, fps=24, codec="libx264", fast=False, async_encode=False
+            ) as w:
+                for f in range(nf):
+                    w.write_frame(np.full((128, 128, 3), (idx * 25 + f) % 255, dtype=np.uint8))
+            segs.append(seg)
+
+        total_frames = sum(frame_counts)
+        expected_dur_s = total_frames / 24.0
+        audio = np.zeros((2, int(round(expected_dur_s * 44100))), dtype=np.float32)
+        out_mp4 = tmp_path / f"zd_out_{len(frame_counts)}.mp4"
+        concat_segments_mux_audio(segs, audio, out_mp4, sr=44100, faststart=True)
+
+        with av.open(str(out_mp4)) as c:
+            vs = c.streams.video[0]
+            as_ = c.streams.audio[0]
+            frames = list(c.decode(vs))
+            assert len(frames) == total_frames
+            assert float(frames[0].pts * vs.time_base) == pytest.approx(0.0, abs=1e-3)
+            cum_f = 0
+            for nf in frame_counts:
+                actual_s = float(frames[cum_f].pts * vs.time_base)
+                expected_s = cum_f / 24.0
+                assert abs(actual_s - expected_s) <= 1e-3, (
+                    f"Drift at frame {cum_f}: expected {expected_s:.4f}s, got {actual_s:.4f}s"
+                )
+                cum_f += nf
+            assert abs(float(vs.duration * vs.time_base) - float(as_.duration * as_.time_base)) <= 0.1
+
+
+def test_pipeline_multi_chapter_non_integer_durations_stay_av_locked_fresh_and_resumed(
+    tmp_path: Path, monkeypatch
+):
+    """Non-frame-aligned chapter audio stays clock-locked across fresh and resumed runs."""
+    series = tmp_path / "series"
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    ch_names = ["ch01", "ch02", "ch03", "ch04", "ch05"]
+    for idx, ch_name in enumerate(ch_names):
+        ch_dir = series / ch_name
+        ch_dir.mkdir(parents=True)
+        _write_synthetic_panel(ch_dir / "001.png", color_bgr=(40 + idx * 40, 120, 200))
+        _write_beat_sheet(scripts / f"{ch_name}.json", ch_name, text=f"Beat {ch_name}.")
+
+    # 44894 samples = 1.018005s = 24.432 frames (non-integer; would drift under old round()).
+    ch_samples = 44894
+
+    def fake_synth(beat_sheet, *a, **k):
+        dur_s = ch_samples / 44100.0
+        return [
+            SynthesizedBeat(
+                beat_id=beat_sheet.beats[0].id,
+                audio_path=tmp_path / f"{beat_sheet.chapter_id}.wav",
+                pcm=np.zeros((2, ch_samples), dtype=np.float32),
+                duration_s=dur_s,
+                words=[
+                    WordTiming(text="Beat", start=0.0, end=0.4),
+                    WordTiming(text=f"{beat_sheet.chapter_id}.", start=0.4, end=0.9),
+                ],
+            )
+        ]
+
+    monkeypatch.setattr("manhwa_recap.pipeline.synthesize_chapter", fake_synth)
+
+    work_dir = tmp_path / "work"
+    out_mp4 = tmp_path / "locked.mp4"
+    cfg = RenderConfig(
+        source=str(series),
+        output=str(out_mp4),
+        work_dir=str(work_dir),
+        mode="recap",
+        fast=True,
+        script_path=str(scripts),
+        encoder="x264",
+        renderer="cpu",
+        resume=True,
+    )
+
+    run_pipeline(cfg)
+    with av.open(str(out_mp4)) as c:
+        vs = c.streams.video[0]
+        as_ = c.streams.audio[0]
+        v_dur = float(vs.duration * vs.time_base)
+        a_dur = float(as_.duration * as_.time_base)
+        assert abs(v_dur - a_dur) <= 0.05
+        frames = list(c.decode(vs))
+        assert float(frames[0].pts * vs.time_base) == pytest.approx(0.0, abs=1e-3)
+    fresh_srt = out_mp4.with_suffix(".srt").read_text(encoding="utf-8")
+
+    # Resume with all checkpoints intact must preserve exact lock and SRT timestamps.
+    run_pipeline(cfg)
+    with av.open(str(out_mp4)) as c:
+        vs = c.streams.video[0]
+        as_ = c.streams.audio[0]
+        assert abs(float(vs.duration * vs.time_base) - float(as_.duration * as_.time_base)) <= 0.05
+    resumed_srt = out_mp4.with_suffix(".srt").read_text(encoding="utf-8")
+    assert resumed_srt == fresh_srt
+
+
+def test_checkpoint_valid_checks_tts_metadata_and_legacy_compat(tmp_path: Path):
+    from manhwa_recap.pipeline import _checkpoint_valid
+
+    seg_mp4 = tmp_path / "ch01.mp4"
+    with StreamingVideoWriter(seg_mp4, 360, 640, fps=24, codec="libx264", fast=True) as w:
+        w.write_frame(np.zeros((640, 360, 3), dtype=np.uint8))
+    voice_npy = tmp_path / "ch01_voice.npy"
+    np.save(str(voice_npy), np.zeros((2, 44100), dtype=np.float32))
+    done_path = tmp_path / "ch01.done"
+    done_path.write_text("ok\n", encoding="utf-8")
+    meta_path = tmp_path / "ch01.meta.json"
+
+    base_meta = {
+        "width": 360,
+        "height": 640,
+        "fps": 24,
+        "mode": "recap",
+        "codec": "libx264",
+        "captions": True,
+        "caption_style": "outline",
+        "karaoke": True,
+        "voice_speed": 1.0,
+        "max_panel_s": 3.0,
+        "voice_pcm_path": str(voice_npy),
+    }
+    cfg = RenderConfig(
+        source=str(tmp_path),
+        mode="recap",
+        fast=True,
+        tts_provider="edge",
+        tts_voice="en-US-AndrewMultilingualNeural",
+    )
+
+    # Legacy meta lacking TTS keys remains valid.
+    meta_path.write_text(json.dumps(base_meta), encoding="utf-8")
+    assert (
+        _checkpoint_valid(
+            seg_mp4=seg_mp4,
+            meta_path=meta_path,
+            done_path=done_path,
+            width=360,
+            height=640,
+            fps=24,
+            mode="recap",
+            codec="libx264",
+            cfg=cfg,
+        )
+        is not None
+    )
+
+    # Matching TTS keys are valid; changed provider or voice invalidates checkpoint.
+    full_meta = {
+        **base_meta,
+        "tts_provider": "edge",
+        "tts_voice": "en-US-AndrewMultilingualNeural",
+        "tts_model": "",
+        "audio_path": "",
+    }
+    meta_path.write_text(json.dumps(full_meta), encoding="utf-8")
+    assert (
+        _checkpoint_valid(
+            seg_mp4=seg_mp4,
+            meta_path=meta_path,
+            done_path=done_path,
+            width=360,
+            height=640,
+            fps=24,
+            mode="recap",
+            codec="libx264",
+            cfg=cfg,
+        )
+        is not None
+    )
+
+    cfg_other_voice = cfg.model_copy(update={"tts_voice": "en-US-GuyNeural"})
+    assert (
+        _checkpoint_valid(
+            seg_mp4=seg_mp4,
+            meta_path=meta_path,
+            done_path=done_path,
+            width=360,
+            height=640,
+            fps=24,
+            mode="recap",
+            codec="libx264",
+            cfg=cfg_other_voice,
+        )
+        is None
+    )
+
+    cfg_other_provider = cfg.model_copy(update={"tts_provider": "kokoro"})
+    assert (
+        _checkpoint_valid(
+            seg_mp4=seg_mp4,
+            meta_path=meta_path,
+            done_path=done_path,
+            width=360,
+            height=640,
+            fps=24,
+            mode="recap",
+            codec="libx264",
+            cfg=cfg_other_provider,
+        )
+        is None
+    )
+
+
 

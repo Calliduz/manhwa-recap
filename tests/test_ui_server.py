@@ -1301,6 +1301,156 @@ def test_jobs_persist_and_recover_interrupted_across_restart(tmp_path, monkeypat
     assert client3.get("/api/jobs").json()["jobs"] == []
 
 
+def test_estimate_storage_and_507_preflight_gates(tmp_path, monkeypatch):
+    from collections import namedtuple
+    from manhwa_recap.models import ChapterRef
+
+    _Usage = namedtuple("usage", ["total", "used", "free"])
+    upload_dir = tmp_path / "uploads"
+    prep_dir = tmp_path / "prep"
+    upload_dir.mkdir()
+    prep_dir.mkdir()
+    monkeypatch.setenv("MANHWA_RECAP_UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setenv("MANHWA_RECAP_PREP_DIR", str(prep_dir))
+
+    # Create a tiny dummy cache item so reclaimable_cache_bytes is > 0
+    (upload_dir / "temp_blob.bin").write_bytes(b"x" * 2048)
+
+    class _FakeSource:
+        def list_chapters(self, uri):
+            return [
+                ChapterRef(id="ch1", title="Chapter 1", source_id="local_folder", uri=uri),
+                ChapterRef(id="ch2", title="Chapter 2", source_id="local_folder", uri=uri),
+            ]
+
+        def fetch_chapter(self, ch, dest):
+            raise AssertionError("fetch_chapter should not be called when 507 fires")
+
+    class _FakeRegistry:
+        def load_plugins(self):
+            return None
+
+        def resolve(self, uri, source_id=None):
+            return _FakeSource()
+
+    monkeypatch.setattr("manhwa_recap.ui.server.SourceRegistry", _FakeRegistry)
+    monkeypatch.setattr(
+        "manhwa_recap.storage.shutil.disk_usage",
+        lambda _: _Usage(100 * 1024**3, 99 * 1024**3, 50 * 1024**3),
+    )
+
+    out_mp4 = tmp_path / "out.mp4"
+    monkeypatch.setattr(
+        "manhwa_recap.ui.server.run_pipeline",
+        lambda cfg, progress_cb=None, cancel_event=None: (out_mp4.write_bytes(b"ok"), out_mp4)[1],
+    )
+
+    client = TestClient(create_app())
+
+    # 1. Estimate storage (read-only) for single render
+    est_single = client.post(
+        "/api/estimate-storage",
+        json={"render": {"source": str(tmp_path), "output": str(out_mp4)}},
+    )
+    assert est_single.status_code == 200
+    body = est_single.json()
+    assert body["action"] == "render"
+    assert body["total_chapters"] == 2
+    assert body["sufficient"] is True
+    assert body["reclaimable_cache_bytes"] >= 2048
+    # Read-only guarantee: no batch_* or pron_*.json written
+    assert not list(upload_dir.glob("batch_*"))
+    assert not list(upload_dir.glob("pron_*.json"))
+
+    # 2. Estimate storage for bulk render & prep_prompt
+    est_bulk = client.post(
+        "/api/estimate-storage",
+        json={
+            "bulk": {
+                "base": {"source": str(tmp_path), "output": str(tmp_path / "out_dir")},
+                "chapters_per_job": 1,
+            }
+        },
+    )
+    assert est_bulk.status_code == 200
+    assert est_bulk.json()["action"] == "bulk"
+
+    est_prep = client.post(
+        "/api/estimate-storage",
+        json={"prep_prompt": {"source": str(tmp_path)}},
+    )
+    assert est_prep.status_code == 200
+    assert est_prep.json()["action"] == "prep_prompt"
+
+    # 3. Low disk space -> HTTP 507 on render, bulk, prep-prompt, and retry
+    monkeypatch.setattr(
+        "manhwa_recap.storage.shutil.disk_usage",
+        lambda _: _Usage(100 * 1024**3, 99 * 1024**3, 10 * 1024**2),
+    )
+    r_render = client.post(
+        "/api/render",
+        json={"source": str(tmp_path), "output": str(out_mp4), "pronunciations": {"A": "B"}},
+    )
+    assert r_render.status_code == 507
+    assert r_render.json()["code"] == "insufficient_storage"
+    assert r_render.json()["storage"]["sufficient"] is False
+    assert "detail" in r_render.json()
+    # Must NOT have created pron_*.json or queued a job
+    assert not list(upload_dir.glob("pron_*.json"))
+    assert client.get("/api/jobs").json()["jobs"] == []
+
+    r_bulk = client.post(
+        "/api/render/bulk",
+        json={"base": {"source": str(tmp_path), "output": str(tmp_path / "bulk_out")}, "chapters_per_job": 1},
+    )
+    assert r_bulk.status_code == 507
+    assert r_bulk.json()["code"] == "insufficient_storage"
+    assert not (tmp_path / "bulk_out").exists()
+
+    r_prep = client.post("/api/prep-prompt", json={"source": str(tmp_path)})
+    assert r_prep.status_code == 507
+    assert r_prep.json()["code"] == "insufficient_storage"
+    assert not list(prep_dir.glob("prep_*"))
+
+    # 4. Retry gate: inject a finished job, verify /retry returns 507 when low space
+    monkeypatch.setattr(
+        "manhwa_recap.storage.shutil.disk_usage",
+        lambda _: _Usage(100 * 1024**3, 50 * 1024**3, 50 * 1024**3),
+    )
+    queued = client.post(
+        "/api/render",
+        json={"source": str(tmp_path), "output": str(out_mp4)},
+    )
+    assert queued.status_code == 202
+    jid = queued.json()["job_id"]
+    with client.stream("GET", f"/api/jobs/{jid}/events") as stream:
+        events = _parse_sse_events("".join(stream.iter_text()))
+    assert events[-1]["status"] == "done"
+
+    est_retry = client.post("/api/estimate-storage", json={"job_id": jid})
+    assert est_retry.status_code == 200
+    assert est_retry.json()["total_chapters"] == 2
+
+    monkeypatch.setattr(
+        "manhwa_recap.storage.shutil.disk_usage",
+        lambda _: _Usage(100 * 1024**3, 99 * 1024**3, 10 * 1024**2),
+    )
+    r_retry = client.post(f"/api/jobs/{jid}/retry")
+    assert r_retry.status_code == 507
+    assert r_retry.json()["code"] == "insufficient_storage"
+
+    # 5. skip_storage_check=True bypasses the gate
+    r_skip = client.post(
+        "/api/render",
+        json={"source": str(tmp_path), "output": str(out_mp4), "skip_storage_check": True},
+    )
+    assert r_skip.status_code == 202
+    skip_id = r_skip.json()["job_id"]
+    with client.stream("GET", f"/api/jobs/{skip_id}/events") as stream:
+        skip_events = _parse_sse_events("".join(stream.iter_text()))
+    assert skip_events[-1]["status"] == "done"
+
+
 
 
 

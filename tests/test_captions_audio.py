@@ -754,3 +754,59 @@ def test_caption_renderer_rgba_and_chunk_layout_cache(monkeypatch):
     assert len(renderer._chunk_layout_cache) == 1
 
 
+def test_remap_display_words_preserves_matched_anchors_and_interior_pause():
+    """Token mismatch on one name must NOT smear matched anchors across an interior pause."""
+    spoken = [
+        WordTiming(text="Pyoh", start=0.0, end=0.25),
+        WordTiming(text="Wohl", start=0.25, end=0.50),
+        WordTiming(text="one", start=0.50, end=0.75),
+        WordTiming(text="strikes.", start=0.75, end=1.10),
+        # 1.0s interior silence pause
+        WordTiming(text="Nobody", start=2.10, end=2.45),
+        WordTiming(text="moves.", start=2.45, end=2.90),
+    ]
+    remapped = remap_display_words("Pyo Wol strikes. Nobody moves.", spoken)
+    assert [w.text for w in remapped] == ["Pyo", "Wol", "strikes.", "Nobody", "moves."]
+    # First mismatched span stays confined to [0.0, 0.75]
+    assert remapped[0].start == pytest.approx(0.0)
+    assert remapped[1].end == pytest.approx(0.75)
+    # Exact matched anchor words retain exact original timestamps & pause!
+    assert remapped[2].start == pytest.approx(0.75)
+    assert remapped[2].end == pytest.approx(1.10)
+    assert remapped[3].start == pytest.approx(2.10)
+    assert remapped[3].end == pytest.approx(2.45)
+    assert remapped[4].start == pytest.approx(2.45)
+    assert remapped[4].end == pytest.approx(2.90)
+
+
+def test_caption_renderer_pill_optical_centering_and_word_spacing():
+    # Optical vertical centering balances top vs bottom margins on no-descender pill captions.
+    words = [WordTiming(text="ALL", start=0.0, end=0.4), WordTiming(text="CAPS", start=0.4, end=0.8)]
+    renderer = CaptionRenderer(chunk_captions(words), width=1080, height=1920, style="pill")
+    x0, y0, rgb, alpha = renderer._build_pill(1080, 1920, 0, active_idx=0)
+    h, w = alpha.shape[:2]
+    bright = (rgb.max(axis=2) > 150) & (alpha[:, :, 0] > 128)
+    ys, xs = np.where(bright)
+    top_margin = int(ys.min())
+    bot_margin = h - 1 - int(ys.max())
+    assert abs(top_margin - bot_margin) <= 6, (
+        f"Pill text vertically off-center: top_margin={top_margin}, bot_margin={bot_margin}"
+    )
+
+    # Wide active-word pop keeps clear spacing between adjacent words.
+    pop_words = [
+        WordTiming(text="SHADOW", start=0.0, end=0.4),
+        WordTiming(text="EMPEROR", start=0.4, end=0.8),
+    ]
+    pop_renderer = CaptionRenderer(chunk_captions(pop_words), width=1080, height=1920, style="outline")
+    layout = pop_renderer._get_chunk_layout(1080, 1920, 0)
+    # Center-to-center distance must comfortably exceed half-widths of active word + normal neighbor + strokes.
+    font = layout["font"]
+    active_font = layout["active_font"]
+    stroke = layout["stroke"]
+    s0_x = layout["slot_positions"][0][1]
+    s1_x = layout["slot_positions"][1][1]
+    gap = (s1_x - s0_x) - (active_font.getlength("SHADOW") * 0.5 + font.getlength("EMPEROR") * 0.5)
+    assert gap >= stroke * 2.0, f"Active word crowds neighbor: gap={gap:.1f}px, stroke={stroke}px"
+
+

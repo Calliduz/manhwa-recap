@@ -24,7 +24,7 @@ import wave
 import webbrowser
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 import numpy as np
 from pydantic import BaseModel, Field
 
@@ -53,6 +53,16 @@ from manhwa_recap.models import BeatSheet, RenderConfig
 from manhwa_recap.pipeline import PipelineCancelledError, ProgressEvent, run_pipeline
 from manhwa_recap.slicer import slice_chapter
 from manhwa_recap.sources import SourceRegistry
+from manhwa_recap.storage import (
+    InsufficientDiskSpaceError,
+    StorageEstimate,
+    _estimate_source_bytes,
+    ensure_sufficient_storage,
+    estimate_bulk_storage,
+    estimate_prep_prompt_storage,
+    estimate_render_storage,
+    scan_work_checkpoints,
+)
 from manhwa_recap.tts import (
     SAMPLE_RATE,
     decode_audio_stereo_44k,
@@ -95,7 +105,7 @@ _KEEPALIVE_INTERVAL_S = 15.0
 _JOB_PERSIST_INTERVAL_S = 2.0
 _MAX_PERSISTED_JOBS = 100
 _PERSIST_IMMEDIATE_STAGES: frozenset[str] = frozenset(
-    {"queued", "starting", "resume", "slice", "direct", "audio", "align", "mux", "done", "cancelled", "error"}
+    {"queued", "starting", "preflight", "resume", "slice", "direct", "audio", "align", "mux", "done", "cancelled", "error"}
 )
 logger = logging.getLogger(__name__)
 
@@ -136,6 +146,7 @@ class RenderRequest(BaseModel):
     hq_seg: bool = False
     resume: bool = False
     clean_work: bool = False
+    skip_storage_check: bool = False
 
 
 class SeriesProfileRequest(BaseModel):
@@ -206,6 +217,7 @@ class PrepPromptRequest(BaseModel):
     chapter_start: int | None = Field(default=None, ge=1)
     chapter_end: int | None = Field(default=None, ge=1)
     chapters_per_prompt: int | None = Field(default=None, ge=1)
+    skip_storage_check: bool = False
 
 
 class SaveScriptRequest(BaseModel):
@@ -230,6 +242,15 @@ class EstimateScriptRequest(BaseModel):
 
     script_path: str
     pronunciations: dict[str, str] | None = None
+
+
+class StorageEstimateRequest(BaseModel):
+    """JSON payload accepted by ``POST /api/estimate-storage``."""
+
+    job_id: str | None = None
+    render: RenderRequest | None = None
+    bulk: BulkRenderRequest | None = None
+    prep_prompt: PrepPromptRequest | None = None
 
 
 @dataclass
@@ -1171,6 +1192,330 @@ def create_app() -> FastAPI:
             hq_seg=req.hq_seg,
             resume=req.resume,
             clean_work=req.clean_work,
+            skip_storage_check=req.skip_storage_check,
+        )
+
+    def _reclaimable_cache_bytes() -> int:
+        entries, _ = _scan_cache_entries()
+        return int(sum(size for _, size in entries))
+
+    def _storage_error_response(exc: InsufficientDiskSpaceError) -> JSONResponse:
+        payload = exc.to_dict()
+        payload["reclaimable_cache_bytes"] = _reclaimable_cache_bytes()
+        return JSONResponse(
+            status_code=507,
+            content={
+                "detail": str(exc),
+                "code": "insufficient_storage",
+                "storage": payload,
+            },
+        )
+
+    def _count_source_chapters(
+        src_uri: str,
+        source_id: str | None,
+        chapter_start: int | None,
+        chapter_end: int | None,
+        *,
+        strict: bool = False,
+    ) -> tuple[int, str | None]:
+        try:
+            registry = SourceRegistry()
+            registry.load_plugins()
+            resolved = registry.resolve(src_uri, source_id=source_id or None)
+            chapters = resolved.list_chapters(src_uri)
+        except Exception:
+            if strict:
+                raise
+            return 1, None
+        if not chapters:
+            return 0 if strict else 1, None
+        start_idx = max(1, int(chapter_start or 1)) - 1
+        end_idx = min(len(chapters), int(chapter_end or len(chapters)))
+        sliced = chapters[start_idx:end_idx]
+        if not sliced:
+            return 0 if strict else 1, chapters[0].id
+        return len(sliced), sliced[0].id
+
+    def _preview_output_and_work(
+        req: RenderRequest,
+        *,
+        source_hint: str,
+        is_combined_batch: bool,
+        batch_len: int,
+        first_chapter_id: str | None,
+        output_dir_override: str | None = None,
+    ) -> tuple[Path, Path]:
+        resolved_output = req.output or None
+        if not resolved_output and output_dir_override:
+            resolved_output = output_dir_override
+
+        upload_root = _upload_root()
+        if is_combined_batch:
+            raw_lbl = (req.label or "").strip() or f"combined_{batch_len}ch"
+            safe_lbl = _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-") or "combined"
+            if resolved_output:
+                out_p = Path(resolved_output).expanduser().resolve()
+                if out_p.is_dir() or out_p.suffix == "":
+                    out_path = (out_p / f"{safe_lbl}_9x16.mp4").resolve()
+                else:
+                    out_path = out_p
+            else:
+                out_path = (default_output_dir() / f"{safe_lbl}_9x16.mp4").resolve()
+        elif resolved_output:
+            out_p = Path(resolved_output).expanduser().resolve()
+            if out_p.is_dir() or out_p.suffix == "":
+                clean_stem = ""
+                try:
+                    src_p = Path(source_hint).expanduser().resolve()
+                    if src_p.exists():
+                        stem_raw = (src_p.stem if src_p.is_file() else src_p.name) or "chapter"
+                        in_uploads = (
+                            src_p.parent == upload_root or upload_root in src_p.parents
+                        )
+                        clean_stem = _clean_upload_stem(stem_raw) if in_uploads else stem_raw
+                except OSError:
+                    clean_stem = ""
+                if not clean_stem:
+                    raw_lbl = (req.label or "").strip()
+                    clean_stem = (
+                        _SAFE_STEM_RE.sub("_", raw_lbl).strip("._-")
+                        or first_chapter_id
+                        or "chapter"
+                    )
+                out_path = (out_p / f"{clean_stem}_9x16.mp4").resolve()
+            else:
+                out_path = out_p
+        else:
+            out_path = (default_output_dir() / "chapter_9x16.mp4").resolve()
+            if source_hint:
+                try:
+                    src_p = Path(source_hint).expanduser().resolve()
+                    if src_p.exists():
+                        stem_raw = (src_p.stem if src_p.is_file() else src_p.name) or "chapter"
+                        in_uploads = (
+                            src_p.parent == upload_root or upload_root in src_p.parents
+                        )
+                        if in_uploads:
+                            clean_stem = _clean_upload_stem(stem_raw)
+                            out_path = (default_output_dir() / f"{clean_stem}_9x16.mp4").resolve()
+                        else:
+                            out_path = (src_p.parent / f"{stem_raw}_9x16.mp4").resolve()
+                except OSError:
+                    pass
+
+        work_dir = (
+            Path(req.work_dir).expanduser().resolve()
+            if req.work_dir
+            else (out_path.parent / f".{out_path.stem}_work")
+        )
+        return out_path, work_dir
+
+    def _estimate_single_render_request(
+        req: RenderRequest,
+        *,
+        output_dir_override: str | None = None,
+    ) -> StorageEstimate:
+        source_list = [s.strip() for s in (req.sources or []) if s and s.strip()]
+        is_combined_batch = len(source_list) >= 2
+        if is_combined_batch:
+            chapter_count = len(source_list)
+            first_ch_id = None
+            source_hint = source_list[0]
+            source_bytes = _estimate_source_bytes(None, source_list)
+        else:
+            source_hint = source_list[0] if len(source_list) == 1 else (req.source or "").strip()
+            if source_hint:
+                chapter_count, first_ch_id = _count_source_chapters(
+                    source_hint,
+                    req.source_id,
+                    req.chapter_start,
+                    req.chapter_end,
+                    strict=False,
+                )
+            else:
+                chapter_count, first_ch_id = 1, None
+            source_bytes = _estimate_source_bytes(source_hint)
+
+        out_path, work_dir = _preview_output_and_work(
+            req,
+            source_hint=source_hint,
+            is_combined_batch=is_combined_batch,
+            batch_len=len(source_list),
+            first_chapter_id=first_ch_id,
+            output_dir_override=output_dir_override,
+        )
+        mem_cfg = RenderConfig(
+            source=source_hint or "pending",
+            source_id="archive" if is_combined_batch else (req.source_id or None),
+            output=str(out_path),
+            work_dir=str(work_dir),
+            mode=req.mode,
+            fast=req.fast,
+            fps=req.fps,
+            script_path=req.script_path or None,
+            audio_path=req.audio_path or None,
+            bgm_path=req.bgm_path or None,
+            bgm_volume_db=req.bgm_volume_db,
+            voice_speed=req.voice_speed,
+            max_panel_s=req.max_panel_s,
+            tts_provider=req.tts_provider,
+            tts_voice=req.tts_voice or None,
+            tts_model=req.tts_model or None,
+            chapter_start=req.chapter_start,
+            chapter_end=req.chapter_end,
+            whisper_model=req.whisper_model,
+            encoder=req.encoder,
+            renderer=req.renderer,
+            device=req.device,
+            captions=req.captions,
+            caption_style=req.caption_style,
+            karaoke=req.karaoke,
+            fast_inpaint=req.fast_inpaint,
+            hq_seg=req.hq_seg,
+            resume=req.resume,
+            clean_work=req.clean_work,
+            skip_storage_check=req.skip_storage_check,
+        )
+        done_ch, seg_bytes, dur_s = (
+            scan_work_checkpoints(work_dir) if req.resume else (0, 0, 0.0)
+        )
+        return estimate_render_storage(
+            mem_cfg,
+            chapter_count=max(1, chapter_count),
+            output_path=out_path,
+            work_dir=work_dir,
+            completed_chapters=done_ch,
+            completed_segment_bytes=seg_bytes,
+            completed_duration_s=dur_s,
+            source_bytes=source_bytes,
+        )
+
+    def _estimate_config_storage(cfg: RenderConfig) -> StorageEstimate:
+        chapter_count, first_ch_id = _count_source_chapters(
+            cfg.source,
+            cfg.source_id,
+            cfg.chapter_start,
+            cfg.chapter_end,
+            strict=False,
+        )
+        if cfg.output:
+            out_p = Path(cfg.output).expanduser().resolve()
+            if out_p.is_dir() or out_p.suffix == "":
+                src_p = Path(cfg.source).expanduser()
+                stem = (src_p.stem if src_p.is_file() else src_p.name) if src_p.exists() else (first_ch_id or "chapter")
+                out_path = (out_p / f"{stem}_9x16.mp4").resolve()
+            else:
+                out_path = out_p
+        else:
+            src_p = Path(cfg.source).expanduser()
+            stem = (src_p.stem if src_p.is_file() else src_p.name) if src_p.exists() else (first_ch_id or "chapter")
+            out_path = (default_output_dir() / f"{stem}_9x16.mp4").resolve()
+
+        work_dir = (
+            Path(cfg.work_dir).expanduser().resolve()
+            if cfg.work_dir
+            else (out_path.parent / f".{out_path.stem}_work")
+        )
+        done_ch, seg_bytes, dur_s = (
+            scan_work_checkpoints(work_dir) if cfg.resume else (0, 0, 0.0)
+        )
+        return estimate_render_storage(
+            cfg,
+            chapter_count=max(1, chapter_count),
+            output_path=out_path,
+            work_dir=work_dir,
+            completed_chapters=done_ch,
+            completed_segment_bytes=seg_bytes,
+            completed_duration_s=dur_s,
+            source_bytes=_estimate_source_bytes(cfg.source),
+        )
+
+    def _estimate_request_storage(
+        *,
+        job_id: str | None = None,
+        render: RenderRequest | None = None,
+        bulk: BulkRenderRequest | None = None,
+        prep: PrepPromptRequest | None = None,
+    ) -> StorageEstimate:
+        if job_id is not None:
+            job = _get_job(job_id)
+            with job.lock:
+                base_cfg = job.request_config
+            if base_cfg is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Job configuration is unavailable for storage estimation.",
+                )
+            retry_cfg = base_cfg.model_copy(update={"resume": True})
+            return _estimate_config_storage(retry_cfg)
+
+        if render is not None:
+            return _estimate_single_render_request(render)
+
+        if bulk is not None:
+            job_ests: list[tuple[StorageEstimate, bool]] = []
+            if bulk.items:
+                for item in bulk.items:
+                    est = _estimate_single_render_request(item, output_dir_override=bulk.output_dir)
+                    job_ests.append((est, bool(item.clean_work)))
+                return estimate_bulk_storage(job_ests)
+            if bulk.base is not None:
+                base = bulk.base
+                src_uri = (base.source or "").strip()
+                if not src_uri:
+                    raise HTTPException(status_code=400, detail="Source path or URI is required.")
+                total_ch, _ = _count_source_chapters(
+                    src_uri,
+                    base.source_id,
+                    base.chapter_start,
+                    base.chapter_end,
+                    strict=False,
+                )
+                range_start = max(1, int(base.chapter_start or 1))
+                range_end = range_start + max(1, total_ch) - 1
+                step = max(1, int(bulk.chapters_per_job))
+                for chunk_start in range(range_start, range_end + 1, step):
+                    chunk_end = min(range_end, chunk_start + step - 1)
+                    chunk_req = base.model_copy(
+                        update={
+                            "chapter_start": chunk_start,
+                            "chapter_end": chunk_end,
+                            "label": f"ch{chunk_start}-{chunk_end}",
+                        }
+                    )
+                    est = _estimate_single_render_request(
+                        chunk_req, output_dir_override=bulk.output_dir
+                    )
+                    job_ests.append((est, bool(base.clean_work)))
+                return estimate_bulk_storage(job_ests)
+            raise HTTPException(status_code=400, detail="Provide either 'items' or 'base' for bulk estimate.")
+
+        if prep is not None:
+            source_list = [s.strip() for s in (prep.sources or []) if s and s.strip()]
+            if not source_list and (prep.source or "").strip():
+                source_list = [prep.source.strip()]
+            if not source_list:
+                raise HTTPException(status_code=400, detail="Source path or URI is required.")
+            is_single = len(source_list) == 1
+            total_ch = 0
+            for src_uri in source_list:
+                cnt, _ = _count_source_chapters(
+                    src_uri,
+                    prep.source_id,
+                    prep.chapter_start if is_single else None,
+                    prep.chapter_end if is_single else None,
+                    strict=False,
+                )
+                total_ch += max(1, cnt)
+            src_bytes = _estimate_source_bytes(None, source_list)
+            return estimate_prep_prompt_storage(
+                max(1, total_ch), _prep_root(), source_bytes=src_bytes
+            )
+
+        raise HTTPException(
+            status_code=400,
+            detail="Provide one of 'job_id', 'render', 'bulk', or 'prep_prompt'.",
         )
 
     def _enqueue_config(
@@ -1407,7 +1752,7 @@ def create_app() -> FastAPI:
         }
 
     @app.post("/api/prep-prompt")
-    def prep_prompt(req: PrepPromptRequest) -> dict[str, Any]:
+    def prep_prompt(req: PrepPromptRequest) -> Any:
         source_list = [s.strip() for s in (req.sources or []) if s and s.strip()]
         if not source_list:
             src_uri = (req.source or "").strip()
@@ -1438,6 +1783,17 @@ def create_app() -> FastAPI:
                     discovered.append((resolved, ch))
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not req.skip_storage_check:
+            prep_est = estimate_prep_prompt_storage(
+                len(discovered),
+                _prep_root(),
+                source_bytes=_estimate_source_bytes(None, source_list),
+            )
+            try:
+                ensure_sufficient_storage(prep_est, stage="prep_prompt")
+            except InsufficientDiskSpaceError as exc:
+                return _storage_error_response(exc)
 
         out_dir = _prep_root() / f"prep_{uuid.uuid4().hex[:10]}"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1761,8 +2117,26 @@ def create_app() -> FastAPI:
             "hook_preview": strip_tone_tags(sheets[0].beats[0].text) if (sheets and sheets[0].beats) else "",
         }
 
+    @app.post("/api/estimate-storage")
+    def estimate_storage(req: StorageEstimateRequest) -> dict[str, Any]:
+        est = _estimate_request_storage(
+            job_id=req.job_id,
+            render=req.render,
+            bulk=req.bulk,
+            prep=req.prep_prompt,
+        )
+        payload = est.to_dict()
+        payload["reclaimable_cache_bytes"] = _reclaimable_cache_bytes()
+        return payload
+
     @app.post("/api/render", status_code=202)
-    def start_render(req: RenderRequest) -> dict[str, Any]:
+    def start_render(req: RenderRequest) -> Any:
+        if not req.skip_storage_check:
+            est = _estimate_request_storage(render=req)
+            try:
+                ensure_sufficient_storage(est, stage="preflight")
+            except InsufficientDiskSpaceError as exc:
+                return _storage_error_response(exc)
         job, pos = _enqueue_single(req)
         return {
             "job_id": job.job_id,
@@ -1772,7 +2146,18 @@ def create_app() -> FastAPI:
         }
 
     @app.post("/api/render/bulk", status_code=202)
-    def start_bulk_render(req: BulkRenderRequest) -> dict[str, Any]:
+    def start_bulk_render(req: BulkRenderRequest) -> Any:
+        skip_check = (
+            bool(req.base.skip_storage_check)
+            if (req.base is not None and not req.items)
+            else bool(req.items and all(i.skip_storage_check for i in req.items))
+        )
+        if not skip_check:
+            est = _estimate_request_storage(bulk=req)
+            try:
+                ensure_sufficient_storage(est, stage="preflight")
+            except InsufficientDiskSpaceError as exc:
+                return _storage_error_response(exc)
         created: list[dict[str, Any]] = []
         used_outputs: set[Path] = set()
 
@@ -2078,7 +2463,7 @@ def create_app() -> FastAPI:
         return {"job_id": job_id, "status": "cancelling"}
 
     @app.post("/api/jobs/{job_id}/retry", status_code=202)
-    def retry_job(job_id: str) -> dict[str, Any]:
+    def retry_job(job_id: str) -> Any:
         job = _get_job(job_id)
         with job.lock:
             is_done = job.done
@@ -2095,6 +2480,12 @@ def create_app() -> FastAPI:
                 detail="Job configuration is unavailable for retry.",
             )
         retry_cfg = base_cfg.model_copy(update={"resume": True})
+        if not retry_cfg.skip_storage_check:
+            est = _estimate_config_storage(retry_cfg)
+            try:
+                ensure_sufficient_storage(est, stage="preflight")
+            except InsufficientDiskSpaceError as exc:
+                return _storage_error_response(exc)
         new_job, pos = _enqueue_config(retry_cfg, label=label)
         return {
             "job_id": new_job.job_id,

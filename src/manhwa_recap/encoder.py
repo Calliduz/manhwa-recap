@@ -400,6 +400,28 @@ class StreamingVideoWriter:
             self.close()
 
 
+def probe_segment_frame_count(path: Path | str) -> int:
+    """Return the video frame count for a segment MP4 via stream metadata or packet count."""
+    target = Path(path)
+    if not target.is_file():
+        return 0
+    try:
+        with av.open(str(target)) as container:
+            if not container.streams.video:
+                return 0
+            stream = container.streams.video[0]
+            if stream.frames and int(stream.frames) > 0:
+                return int(stream.frames)
+            count = 0
+            for packet in container.demux(stream):
+                if packet.dts is not None:
+                    count += 1
+            return count
+    except Exception as exc:
+        logger.debug("Frame count probe failed for %s: %s", target, exc)
+        return 0
+
+
 def verify_segment_file(path: Path | str, min_frames: int = 1) -> bool:
     """Return True iff ``path`` is a readable MP4 with a video stream decoding >= ``min_frames``."""
     target = Path(path)
@@ -509,18 +531,23 @@ def concat_segments_mux_audio(
                         if in_vs.average_rate
                         else 1
                     )
-                    seg_min_dts: int | None = None
                     seg_packets: list[av.Packet] = []
+                    seg_min_pts: int | None = None
 
                     for packet in in_container.demux(in_vs):
                         if packet.dts is None:
                             continue
                         seg_packets.append(packet)
-                        dts_out = _rescale_ticks(int(packet.dts), in_tb, out_tb)
-                        if seg_min_dts is None or dts_out < seg_min_dts:
-                            seg_min_dts = dts_out
+                        pts_in = int(packet.pts) if packet.pts is not None else int(packet.dts)
+                        pts_out = _rescale_ticks(pts_in, in_tb, out_tb)
+                        if seg_min_pts is None or pts_out < seg_min_pts:
+                            seg_min_pts = pts_out
 
-                    base_shift = pts_offset - (seg_min_dts if (seg_min_dts is not None and seg_min_dts < 0) else 0)
+                    if not seg_packets:
+                        continue
+
+                    base_shift = pts_offset - (seg_min_pts if seg_min_pts is not None else 0)
+                    seg_max_end = pts_offset
 
                     for packet in seg_packets:
                         dts_val = _rescale_ticks(int(packet.dts), in_tb, out_tb) + base_shift
@@ -537,9 +564,7 @@ def concat_segments_mux_audio(
                             dur_val = max(1, seg_default_dur)
 
                         if last_global_dts is not None and dts_val <= last_global_dts:
-                            delta = (last_global_dts + 1) - dts_val
-                            dts_val += delta
-                            pts_val += delta
+                            dts_val = last_global_dts + 1
                         if pts_val < dts_val:
                             pts_val = dts_val
 
@@ -551,7 +576,7 @@ def concat_segments_mux_audio(
                         out_container.mux(packet)
 
                         last_global_dts = dts_val
-                        end_tick = max(pts_val, dts_val) + dur_val
+                        end_tick = pts_val + dur_val
                         if end_tick > seg_max_end:
                             seg_max_end = end_tick
 
@@ -587,5 +612,6 @@ __all__ = [
     "StreamingVideoWriter",
     "concat_segments_mux_audio",
     "probe_h264_encoder",
+    "probe_segment_frame_count",
     "verify_segment_file",
 ]

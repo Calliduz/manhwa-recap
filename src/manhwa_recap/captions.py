@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import OrderedDict
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 
@@ -19,6 +20,38 @@ _HARD_PUNCT = frozenset({".", "!", "?", "—"})
 _SOFT_PUNCT = frozenset({",", ";", ":"})
 _CLOSING_WRAPPERS = "\"'”’)]}»"
 _WORD_CHAR_RE = re.compile(r"[^\w]")
+_NORM_ALIGN_RE = re.compile(r"[^a-z0-9']+")
+
+
+def _norm_align_tok(token: str) -> str:
+    return _NORM_ALIGN_RE.sub("", token.lower()).strip("'")
+
+
+def _distribute_tokens_in_span(
+    tokens: list[str],
+    span_start: float,
+    span_end: float,
+) -> list[WordTiming]:
+    total_dur = max(0.0, span_end - span_start)
+    if total_dur <= 0.0:
+        return [WordTiming(text=tok, start=span_start, end=span_start) for tok in tokens]
+
+    weights = [max(1, len(_WORD_CHAR_RE.sub("", tok))) for tok in tokens]
+    total_weight = float(sum(weights))
+    out: list[WordTiming] = []
+    cum_weight = 0.0
+    prev_end = span_start
+    last_idx = len(tokens) - 1
+    for idx, (tok, weight) in enumerate(zip(tokens, weights)):
+        start = span_start if idx == 0 else prev_end
+        cum_weight += weight
+        if idx == last_idx:
+            end = span_end
+        else:
+            end = max(start, min(span_end, span_start + total_dur * (cum_weight / total_weight)))
+        out.append(WordTiming(text=tok, start=start, end=end))
+        prev_end = end
+    return out
 
 _FONT_CANDIDATES = (
     "Montserrat-ExtraBold.ttf",
@@ -95,11 +128,12 @@ def _expand_em_dash_words(words: list[WordTiming]) -> list[WordTiming]:
 
 
 def remap_display_words(display_text: str, spoken_words: list[WordTiming]) -> list[WordTiming]:
-    """Map display tokens onto spoken word timings, handling token count mismatches cleanly.
+    """Map display tokens onto spoken word timings, preserving matched anchors and pauses.
 
-    When pronunciation overrides change the token count between the display script and
-    the aligned spoken transcript, display tokens are distributed proportionally across
-    the exact outer ``[start, end]`` span of ``spoken_words`` without drifting.
+    When pronunciation overrides or ASR insertions/deletions change the token count
+    between the display script and the aligned spoken transcript, exact matching anchor
+    words keep their original timestamps while only mismatched spans are redistributed
+    proportionally across their corresponding spoken interval.
     """
     tokens: list[str] = []
     for raw_tok in display_text.split():
@@ -118,33 +152,114 @@ def remap_display_words(display_text: str, spoken_words: list[WordTiming]) -> li
             for tok, w in zip(tokens, spoken_words)
         ]
 
-    span_start = float(min(w.start for w in spoken_words))
-    span_end = float(max(w.end for w in spoken_words))
-    total_dur = max(0.0, span_end - span_start)
+    norm_disp = [_norm_align_tok(tok) for tok in tokens]
+    norm_spk = [_norm_align_tok(w.text) for w in spoken_words]
+    matcher = SequenceMatcher(None, norm_disp, norm_spk, autojunk=False)
+    opcodes = matcher.get_opcodes()
 
-    if total_dur <= 0.0:
-        return [WordTiming(text=tok, start=span_start, end=span_start) for tok in tokens]
+    has_anchor = any(
+        tag == "equal" and any(norm_disp[k] for k in range(i1, i2))
+        for tag, i1, i2, _j1, _j2 in opcodes
+    )
+    if not has_anchor:
+        span_start = float(min(w.start for w in spoken_words))
+        span_end = float(max(w.end for w in spoken_words))
+        return _distribute_tokens_in_span(tokens, span_start, span_end)
 
-    weights = [max(1, len(_WORD_CHAR_RE.sub("", tok))) for tok in tokens]
-    total_weight = float(sum(weights))
+    # Build aligned groups: [tag, d1, d2, s1, s2]
+    groups: list[list[Any]] = []
+    pending_lead_insert: tuple[int, int] | None = None
 
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == "equal":
+            for off in range(i2 - i1):
+                groups.append(["equal", i1 + off, i1 + off + 1, j1 + off, j1 + off + 1])
+        elif tag == "replace":
+            s1, s2 = j1, j2
+            if pending_lead_insert is not None:
+                s1 = pending_lead_insert[0]
+                pending_lead_insert = None
+            groups.append(["replace", i1, i2, s1, s2])
+        elif tag == "insert":
+            # Drop interior pure inserts so surrounding anchor timestamps remain exact.
+            if not groups:
+                pending_lead_insert = (j1, j2)
+            elif groups[-1][0] == "replace" and j2 > j1:
+                groups[-1][4] = j2
+        elif tag == "delete":
+            groups.append(["delete", i1, i2, -1, -1])
+
+    # Resolve pure "delete" groups (display tokens with no spoken match).
+    resolved: list[list[Any]] = []
+    idx = 0
+    while idx < len(groups):
+        grp = groups[idx]
+        if grp[0] != "delete":
+            resolved.append(grp)
+            idx += 1
+            continue
+
+        d1, d2 = grp[1], grp[2]
+        prev_grp = resolved[-1] if resolved else None
+        next_grp: list[Any] | None = None
+        for look in range(idx + 1, len(groups)):
+            if groups[look][0] != "delete":
+                next_grp = groups[look]
+                break
+
+        # If there is a real silent gap between neighbor spoken words, place deleted tokens inside it.
+        if prev_grp is not None and next_grp is not None:
+            prev_end_t = float(spoken_words[prev_grp[4] - 1].end)
+            next_start_t = float(spoken_words[next_grp[3]].start)
+            if next_start_t - prev_end_t > 0.03:
+                resolved.append(["gap", d1, d2, prev_end_t, next_start_t])
+                idx += 1
+                continue
+
+        # Otherwise merge into the adjacent group (preferring a replace group over an equal anchor).
+        if prev_grp is not None and next_grp is not None:
+            if prev_grp[0] == "replace" and next_grp[0] != "replace":
+                prev_grp[2] = d2
+            elif next_grp[0] == "replace" and prev_grp[0] != "replace":
+                next_grp[1] = d1
+            else:
+                prev_grp[2] = d2
+        elif prev_grp is not None:
+            prev_grp[2] = d2
+        elif next_grp is not None:
+            next_grp[1] = d1
+        idx += 1
+
+    # Emit WordTimings per resolved group.
     remapped: list[WordTiming] = []
-    cum_weight = 0.0
-    prev_end = span_start
-    last_idx = len(tokens) - 1
-
-    for idx, (tok, weight) in enumerate(zip(tokens, weights)):
-        start = span_start if idx == 0 else prev_end
-        cum_weight += weight
-        if idx == last_idx:
-            end = span_end
+    for grp in resolved:
+        tag, d1, d2, s1, s2 = grp
+        if tag == "gap":
+            remapped.extend(_distribute_tokens_in_span(tokens[d1:d2], float(s1), float(s2)))
+            continue
+        d_len = d2 - d1
+        s_len = s2 - s1
+        if d_len <= 0 or s_len <= 0:
+            continue
+        if d_len == s_len:
+            for tok, w in zip(tokens[d1:d2], spoken_words[s1:s2]):
+                ws = float(w.start)
+                we = max(ws, float(w.end))
+                remapped.append(WordTiming(text=tok, start=ws, end=we))
         else:
-            end = span_start + total_dur * (cum_weight / total_weight)
-            end = max(start, min(span_end, end))
-        remapped.append(WordTiming(text=tok, start=start, end=end))
-        prev_end = end
+            span_start = float(spoken_words[s1].start)
+            span_end = max(span_start, float(spoken_words[s2 - 1].end))
+            remapped.extend(_distribute_tokens_in_span(tokens[d1:d2], span_start, span_end))
 
-    return remapped
+    # Defensive monotonic clamp.
+    monotonic: list[WordTiming] = []
+    prev_end = 0.0
+    for w in remapped:
+        ws = max(prev_end, float(w.start)) if monotonic else float(w.start)
+        we = max(ws, float(w.end))
+        monotonic.append(WordTiming(text=w.text, start=ws, end=we))
+        prev_end = we
+    return monotonic
 
 
 def _find_last_soft_break(buf: list[WordTiming]) -> int | None:
@@ -410,7 +525,9 @@ class CaptionRenderer:
         else:
             sp_bbox = draw.textbbox((0, 0), " ", font=font, stroke_width=0)
             raw_space = float(max(4, sp_bbox[2] - sp_bbox[0]))
-        space_w = max(6.0, raw_space + stroke_w * (0.85 if is_outline else 0.5))
+        font_sz = float(getattr(font, "size", 24))
+        active_clear = font_sz * max(0.0, self.active_scale - 1.0) * 0.65
+        space_w = max(8.0, raw_space + stroke_w * (1.25 if is_outline else 0.85) + active_clear)
 
         top_extent = 1
         bot_extent = 1
@@ -554,14 +671,33 @@ class CaptionRenderer:
             shadow_pad_top = max(0, shadow_blur + shadow_extra - shadow_dy) if is_outline else 0
             shadow_pad_bot = shadow_dy + shadow_blur + shadow_extra if is_outline else 0
 
-            active_overhang = int(
-                np.ceil(stroke_w + max(widths) * max(0.0, self.active_scale - 1.0) * 0.5)
+            if self._supports_anchor(font) and self._supports_anchor(active_font):
+                max_active_grow = max(
+                    (max(0.0, float(active_font.getlength(tok)) - w) for tok, w in zip(tokens, widths)),
+                    default=0.0,
+                )
+            else:
+                max_active_grow = max(widths) * max(0.0, self.active_scale - 1.0)
+
+            active_overhang = int(np.ceil(stroke_w + max_active_grow * 0.5))
+            pad_x_eff = (
+                max(base_pad_x, active_overhang + shadow_pad_x)
+                if is_outline
+                else max(base_pad_x, active_overhang + 6)
             )
-            pad_x_eff = base_pad_x if not is_outline else max(base_pad_x, active_overhang + shadow_pad_x)
-            if not is_outline:
-                pad_x_eff = max(base_pad_x, active_overhang + 4)
-            pad_top_eff = base_pad_y if not is_outline else max(base_pad_y, shadow_pad_top + 2)
-            pad_bot_eff = base_pad_y if not is_outline else max(base_pad_y, shadow_pad_bot + 2)
+            if is_outline:
+                pad_top_eff = max(base_pad_y, shadow_pad_top + 2)
+                pad_bot_eff = max(base_pad_y, shadow_pad_bot + 2)
+            else:
+                # Font-constant optical shift balances pill margins without causing cross-chunk baseline jump.
+                ref_bot = int(
+                    np.ceil(
+                        dummy_draw.textbbox((0, 0), "Hgy", font=active_font, anchor="ls", stroke_width=stroke_w)[3]
+                    )
+                ) if self._supports_anchor(active_font) else bot_extent
+                optical_shift = max(0, (ref_bot - stroke_w) // 2)
+                pad_top_eff = base_pad_y + optical_shift
+                pad_bot_eff = max(6, base_pad_y - optical_shift)
 
             max_inner_w = max(8.0, float(max_pill_w - 2 * pad_x_eff))
             max_inner_h = max(8, safe_h - pad_top_eff - pad_bot_eff)

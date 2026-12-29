@@ -129,6 +129,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Remove temporary .work directory after final MP4 is verified.",
     )
+    p_render.add_argument(
+        "--skip-storage-check",
+        dest="skip_storage_check",
+        action="store_true",
+        help="Skip pre-flight and pre-mux disk space checks.",
+    )
 
     # prep-prompt
     p_prep = sub.add_parser(
@@ -281,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
                 hq_seg=args.hq_seg,
                 resume=args.resume,
                 clean_work=args.clean_work,
+                skip_storage_check=args.skip_storage_check,
             )
             out_path = run_pipeline(cfg, progress_cb=_print_progress)
             print(f"Done: {out_path}")

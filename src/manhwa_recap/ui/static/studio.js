@@ -53,6 +53,9 @@
       voChunks: [],
       scriptHasHook: false,
       scriptHookPreview: "",
+      storageEstimate: null,
+      storageAbortController: null,
+      storageTimer: null,
       isSubmitting: false,
     };
 
@@ -845,6 +848,7 @@
         const kept = data.preserved_outputs || 0;
         const keptNote = kept > 0 ? ` (${kept} finished file${kept === 1 ? "" : "s"} kept)` : "";
         showToast(`Cleared ${formatBytes(data.freed_bytes || 0)} of temporary cache${keptNote}.`, "ok");
+        scheduleStorageEstimate(true);
       } catch (err) {
         showToast(err.message || "Could not clear cache.", "error");
         await refreshCacheStats();
@@ -933,6 +937,7 @@
         if (chosen) {
           el("output-path").value = chosen;
           scheduleDraftSave();
+          scheduleStorageEstimate(true);
         }
       } catch (err) {
         showToast(err.message || "Could not open folder picker.", "error");
@@ -1077,7 +1082,14 @@
       const res = document.querySelector('input[name="quality"]:checked')?.value === "fast" ? "720p" : "1080p";
       const capStyle = document.querySelector('input[name="caption_style"]:checked')?.value === "pill" ? "Pill" : "Outline";
       el("preset-summary").textContent = `${mode} · ${res} · ${capStyle}`;
-      el("step-export-pill").textContent = res;
+      const exportPill = el("step-export-pill");
+      if (state.storageEstimate?.status === "insufficient") {
+        exportPill.textContent = "Low space";
+        exportPill.dataset.tone = "error";
+      } else {
+        exportPill.textContent = res;
+        exportPill.dataset.tone = "";
+      }
 
       const planned = getPlannedQueueCount();
       el("bulk-job-count-hint").textContent = planned > 1 ? `→ ${planned} queued jobs` : "→ 1 job";
@@ -1095,7 +1107,223 @@
       }
       updateLiveStagePreview();
       updateReadinessUI();
+      scheduleStorageEstimate();
     }
+
+    function syncExportPillStorage() {
+      const res = document.querySelector('input[name="quality"]:checked')?.value === "fast" ? "720p" : "1080p";
+      const exportPill = el("step-export-pill");
+      if (state.storageEstimate?.status === "insufficient") {
+        exportPill.textContent = "Low space";
+        exportPill.dataset.tone = "error";
+      } else {
+        exportPill.textContent = res;
+        exportPill.dataset.tone = "";
+      }
+    }
+
+    function renderStorageCard(data, { idle = false, errorText = "" } = {}) {
+      const card = el("storage-estimate-card");
+      const main = el("storage-estimate-main");
+      const pill = el("storage-status-pill");
+      const bar = el("storage-usage-bar");
+      const sub = el("storage-estimate-sub");
+      const actions = el("storage-actions");
+      const clearBtn = el("storage-clear-cache-btn");
+
+      if (idle) {
+        card.dataset.tone = "neutral";
+        main.textContent = "Select chapters to estimate disk space";
+        pill.textContent = "Pending";
+        pill.dataset.tone = "";
+        bar.hidden = true;
+        sub.textContent = "Checks target drive before rendering or mastering.";
+        actions.hidden = true;
+        clearBtn.hidden = true;
+        syncExportPillStorage();
+        return;
+      }
+
+      if (errorText || !data || !Array.isArray(data.drives) || data.drives.length === 0) {
+        card.dataset.tone = "warn";
+        main.textContent = "Could not estimate disk space";
+        pill.textContent = "Check";
+        pill.dataset.tone = "warn";
+        bar.hidden = true;
+        sub.textContent = errorText || "Target drive capacity could not be read.";
+        actions.hidden = false;
+        clearBtn.hidden = lastCacheBytes <= 0;
+        if (lastCacheBytes > 0) {
+          clearBtn.textContent = `Clear Cache (${formatBytes(lastCacheBytes)})`;
+        }
+        syncExportPillStorage();
+        return;
+      }
+
+      const failing = data.drives.filter((d) => !d.sufficient);
+      const primary = failing.length > 0
+        ? failing.reduce((a, b) => (b.shortfall_bytes > a.shortfall_bytes ? b : a))
+        : data.drives.reduce((a, b) => (b.required_bytes > a.required_bytes ? b : a));
+
+      const tone = data.status === "insufficient" ? "error" : (data.status === "tight" ? "warn" : "ok");
+      card.dataset.tone = tone;
+      pill.dataset.tone = tone;
+      pill.textContent = tone === "error" ? "Low space" : (tone === "warn" ? "Tight" : "Ready");
+
+      if (tone === "error") {
+        main.textContent = `Needs ${formatBytes(primary.required_bytes)} · ${formatBytes(primary.available_bytes)} free on ${primary.mount} (short ${formatBytes(primary.shortfall_bytes)})`;
+      } else {
+        main.textContent = `Est. ${formatBytes(primary.required_bytes)} needed · ${formatBytes(primary.available_bytes)} free on ${primary.mount}`;
+      }
+
+      const pct = primary.available_bytes > 0
+        ? Math.min(100, Math.max(1, Math.round((primary.required_bytes / primary.available_bytes) * 100)))
+        : 100;
+      bar.hidden = false;
+      bar.value = pct;
+      bar.dataset.tone = tone;
+
+      const parts = [];
+      if (data.completed_chapters > 0 && data.remaining_chapters === 0) {
+        parts.push(`${data.completed_chapters}/${data.total_chapters} cached · mastering only`);
+      } else if (data.completed_chapters > 0) {
+        parts.push(`${data.completed_chapters}/${data.total_chapters} cached · ${data.remaining_chapters} left`);
+      }
+      if (primary.work_bytes > 0) parts.push(`Work ${formatBytes(primary.work_bytes)}`);
+      if (primary.output_bytes > 0) parts.push(`MP4 ${formatBytes(primary.output_bytes)}`);
+      if (primary.safety_bytes > 0) parts.push(`Buffer ${formatBytes(primary.safety_bytes)}`);
+      const precLabel = data.precision === "exact"
+        ? "exact"
+        : (data.precision === "extrapolated" ? "from script/cache" : "rough est.");
+      parts.push(precLabel);
+      sub.textContent = parts.join(" · ");
+
+      const showRecovery = tone === "error" || tone === "warn";
+      actions.hidden = !showRecovery;
+      const reclaimable = Number(data.reclaimable_cache_bytes ?? lastCacheBytes) || 0;
+      if (showRecovery && reclaimable > 0) {
+        clearBtn.hidden = false;
+        clearBtn.textContent = `Clear Cache (${formatBytes(reclaimable)})`;
+      } else {
+        clearBtn.hidden = true;
+      }
+      syncExportPillStorage();
+    }
+
+    function buildStorageEstimatePayload() {
+      const hasBulk = state.bulkArchives.length >= 2;
+      const source = el("source-uri").value.trim();
+      if (!hasBulk && !source) return null;
+
+      const scriptMode = document.querySelector('input[name="script_mode"]:checked')?.value || "prompt";
+      const voiceMode = document.querySelector('input[name="voice_mode"]:checked')?.value || "byo";
+      const activeAudioPath = voiceMode === "byo" ? state.uploadedAudioPath : null;
+      const scriptPath = (scriptMode === "upload" || scriptMode === "prompt") ? state.uploadedScriptPath : null;
+      const shared = buildSharedOptions();
+      const outVal = el("output-path").value.trim() || null;
+
+      if (hasBulk) {
+        const bMode = document.querySelector('input[name="bulk_mode"]:checked')?.value || "separate";
+        if (bMode === "combined") {
+          const firstStem = state.bulkArchives[0].filename.replace(/\.(cbz|zip)$/i, "");
+          return {
+            render: {
+              ...shared,
+              sources: state.bulkArchives.map((a) => a.path),
+              source_id: "archive",
+              output: outVal,
+              label: `${cleanChapterLabel(firstStem)} + ${state.bulkArchives.length - 1} more`,
+              script_path: scriptPath,
+              audio_path: activeAudioPath,
+            },
+          };
+        }
+        return {
+          bulk: {
+            items: state.bulkArchives.map((arch) => ({
+              ...shared,
+              source: arch.path,
+              source_id: "archive",
+              label: cleanChapterLabel(arch.filename),
+              script_path: scriptPath,
+              audio_path: arch.audio_path || null,
+            })),
+            output_dir: outVal,
+          },
+        };
+      }
+
+      const range = getSelectedChapterRange();
+      const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
+      const isBulkRange = !el("chapter-range-wrap").hidden && qMode === "bulk" && range.count > 1;
+      const basePayload = {
+        ...shared,
+        source,
+        source_id: el("source-type").value || null,
+        output: outVal,
+        chapter_start: range.chapter_start,
+        chapter_end: range.chapter_end,
+        script_path: scriptPath,
+        audio_path: activeAudioPath,
+      };
+      if (isBulkRange) {
+        const perJob = Math.max(1, parseInt(el("chapters-per-job").value, 10) || 1);
+        return { bulk: { base: basePayload, chapters_per_job: perJob } };
+      }
+      return { render: basePayload };
+    }
+
+    function scheduleStorageEstimate(immediate = false) {
+      clearTimeout(state.storageTimer);
+      const run = async () => {
+        const payload = buildStorageEstimatePayload();
+        if (!payload) {
+          if (state.storageAbortController) {
+            state.storageAbortController.abort();
+            state.storageAbortController = null;
+          }
+          state.storageEstimate = null;
+          renderStorageCard(null, { idle: true });
+          return;
+        }
+        if (state.storageAbortController) {
+          state.storageAbortController.abort();
+        }
+        const ctrl = new AbortController();
+        state.storageAbortController = ctrl;
+        try {
+          const res = await fetch("/api/estimate-storage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            signal: ctrl.signal,
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (ctrl.signal.aborted) return;
+          state.storageEstimate = data;
+          renderStorageCard(data);
+        } catch (err) {
+          if (err?.name === "AbortError") return;
+          renderStorageCard(null, { errorText: "Could not reach Studio server." });
+        }
+      };
+      if (immediate) {
+        run();
+      } else {
+        state.storageTimer = setTimeout(run, 250);
+      }
+    }
+
+    el("storage-pick-folder-btn").addEventListener("click", () => {
+      el("pick-output-folder-btn").click();
+    });
+    el("storage-clear-cache-btn").addEventListener("click", () => {
+      clearCacheBtn.click();
+    });
+    el("output-path").addEventListener("input", () => scheduleStorageEstimate());
+    el("opt-resume").addEventListener("change", () => scheduleStorageEstimate(true));
+    el("opt-clean-work").addEventListener("change", () => scheduleStorageEstimate(true));
 
     function syncQueueModeUI() {
       const qMode = document.querySelector('input[name="queue_mode"]:checked')?.value || "single";
@@ -1654,6 +1882,11 @@
           body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 507 && data.storage) {
+          state.storageEstimate = data.storage;
+          renderStorageCard(data.storage);
+          showToast(data.detail || "Insufficient disk space for prompt prep.", "error");
+        }
         if (!res.ok) throw new Error(data.detail || `Prep prompt failed (${res.status})`);
         state.prepOutDir = data.out_dir || null;
         state.combinedPromptText = data.combined_prompt_text || "";
@@ -2069,12 +2302,16 @@
         chip.setAttribute("aria-pressed", Math.abs(target - val) < 0.005 ? "true" : "false");
       }
     }
-    el("voice-speed").addEventListener("input", syncVoiceSpeedUI);
+    el("voice-speed").addEventListener("input", () => {
+      syncVoiceSpeedUI();
+      scheduleStorageEstimate();
+    });
     for (const chip of document.querySelectorAll("[data-voice-speed]")) {
       chip.addEventListener("click", () => {
         el("voice-speed").value = chip.dataset.voiceSpeed;
         syncVoiceSpeedUI();
         scheduleDraftSave();
+        scheduleStorageEstimate();
       });
     }
     syncVoiceSpeedUI();
@@ -2892,6 +3129,11 @@
       try {
         const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 507 && data.storage) {
+          state.storageEstimate = data.storage;
+          renderStorageCard(data.storage);
+          setActiveStep("export");
+        }
         if (!res.ok) throw new Error(data.detail || "Could not retry job.");
         showToast(`Re-queued "${data.label || jobId}" with checkpoints enabled.`, "ok");
         await refreshQueue();
@@ -2958,11 +3200,13 @@
             closeStream();
             refreshQueue();
             refreshCacheStats();
+            scheduleStorageEstimate();
           } else if (evt.status === "error" || evt.status === "cancelled") {
             if (evt.status === "error") showToast(`Failed: ${evt.message || "Error"}`, "error");
             closeStream();
             refreshQueue();
             refreshCacheStats();
+            scheduleStorageEstimate();
           }
         } catch {}
       };
@@ -3045,6 +3289,11 @@
               }),
             });
             const data = await res.json().catch(() => ({}));
+            if (res.status === 507 && data.storage) {
+              state.storageEstimate = data.storage;
+              renderStorageCard(data.storage);
+              setActiveStep("export");
+            }
             if (!res.ok) throw new Error(data.detail || `Queue failed (${res.status})`);
             toastMsg = `Queued combined video (${state.bulkArchives.length} chapters).`;
           } else {
@@ -3062,6 +3311,11 @@
               body: JSON.stringify({ items, output_dir: outVal }),
             });
             const data = await res.json().catch(() => ({}));
+            if (res.status === 507 && data.storage) {
+              state.storageEstimate = data.storage;
+              renderStorageCard(data.storage);
+              setActiveStep("export");
+            }
             if (!res.ok) throw new Error(data.detail || `Bulk queue failed (${res.status})`);
             toastMsg = `Queued ${(data.jobs || []).length} chapters.`;
           }
@@ -3088,6 +3342,11 @@
               body: JSON.stringify({ base: basePayload, chapters_per_job: perJob }),
             });
             const data = await res.json().catch(() => ({}));
+            if (res.status === 507 && data.storage) {
+              state.storageEstimate = data.storage;
+              renderStorageCard(data.storage);
+              setActiveStep("export");
+            }
             if (!res.ok) throw new Error(data.detail || `Bulk queue failed (${res.status})`);
             toastMsg = `Queued ${(data.jobs || []).length} jobs.`;
           } else {
@@ -3097,6 +3356,11 @@
               body: JSON.stringify(basePayload),
             });
             const data = await res.json().catch(() => ({}));
+            if (res.status === 507 && data.storage) {
+              state.storageEstimate = data.storage;
+              renderStorageCard(data.storage);
+              setActiveStep("export");
+            }
             if (!res.ok) throw new Error(data.detail || `Queue failed (${res.status})`);
             toastMsg = `Queued "${data.label || shortName(source)}".`;
           }

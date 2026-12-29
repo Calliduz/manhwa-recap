@@ -722,6 +722,23 @@
                     <button type="button" class="compact" id="pick-output-folder-btn">Browse</button>
                   </div>
                 </div>
+
+                <div class="field span-2">
+                  <div id="storage-estimate-card" class="storage-card" role="status" aria-live="polite" data-tone="neutral">
+                    <div class="storage-head">
+                      <span id="storage-estimate-main">Select chapters to estimate disk space</span>
+                      <span class="status-pill" id="storage-status-pill">Pending</span>
+                    </div>
+                    <progress id="storage-usage-bar" class="storage-meter" max="100" value="0" aria-label="Estimated disk space required versus available free space" hidden></progress>
+                    <div class="storage-meta-row">
+                      <span id="storage-estimate-sub" class="estimate-meta">Checks target drive before rendering or mastering.</span>
+                    </div>
+                    <div class="storage-actions" id="storage-actions" hidden>
+                      <button type="button" class="compact" id="storage-pick-folder-btn">Choose another drive</button>
+                      <button type="button" class="compact ghost" id="storage-clear-cache-btn" hidden>Clear Cache</button>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <details class="disclosure" id="advanced-details">

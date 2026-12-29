@@ -1115,3 +1115,70 @@ def test_kokoro_model_selection_native_speed_and_incremental_cache(
     assert seen_speeds == [1.0, 1.0]
     assert res_norm[0].audio_path != res_fast[0].audio_path
 
+
+def test_byo_alignment_recovers_after_long_adlib_and_missed_beats(tmp_path: Path):
+    """After a 60-word ad-lib and skipped beats, subsequent beats re-lock instead of cascading."""
+    bs = BeatSheet(
+        series_title="S",
+        chapter_id="ch01",
+        beats=[
+            Beat(id="b01", panels=["p1"], text="The storm gathers overhead.", mood="tense"),
+            Beat(id="b02", panels=["p2"], text="Lightning splits the sky.", mood="action"),
+            Beat(id="b03", panels=["p3"], text="Thunder shakes every tower.", mood="action"),
+            Beat(id="b04", panels=["p4"], text="Pyo Wol steps through smoke.", mood="reveal"),
+            Beat(id="b05", panels=["p5"], text="Nobody dares breathe now.", mood="tense"),
+        ],
+    )
+    words: list[WordTiming] = [
+        WordTiming(text="The", start=0.0, end=0.2),
+        WordTiming(text="storm", start=0.2, end=0.5),
+        WordTiming(text="gathers", start=0.5, end=0.9),
+        WordTiming(text="overhead", start=0.9, end=1.4),
+    ]
+    # 60-word off-script ad-lib (exceeds default narrow lookahead of ~44 words) + b02/b03 skipped.
+    t = 1.6
+    for i in range(60):
+        words.append(WordTiming(text=f"improvised{i}", start=t, end=t + 0.25))
+        t += 0.28
+    b04_start = t + 0.5
+    words.extend(
+        [
+            WordTiming(text="Pyo", start=b04_start, end=b04_start + 0.3),
+            WordTiming(text="Wol", start=b04_start + 0.3, end=b04_start + 0.6),
+            WordTiming(text="steps", start=b04_start + 0.6, end=b04_start + 0.9),
+            WordTiming(text="through", start=b04_start + 0.9, end=b04_start + 1.2),
+            WordTiming(text="smoke", start=b04_start + 1.2, end=b04_start + 1.6),
+            WordTiming(text="Nobody", start=b04_start + 2.0, end=b04_start + 2.3),
+            WordTiming(text="dares", start=b04_start + 2.3, end=b04_start + 2.6),
+            WordTiming(text="breathe", start=b04_start + 2.6, end=b04_start + 3.0),
+            WordTiming(text="now", start=b04_start + 3.0, end=b04_start + 3.4),
+        ]
+    )
+
+    aligned = align_byo_audio(tmp_path / "dummy.wav", bs, transcribed_words=words)
+    assert aligned[0][0] == "b01" and len(aligned[0][3]) == 4
+    assert aligned[1][3] == []
+    assert aligned[2][3] == []
+    assert aligned[3][0] == "b04" and len(aligned[3][3]) == 5
+    assert abs(aligned[3][1] - b04_start) < 0.05
+    assert aligned[4][0] == "b05" and len(aligned[4][3]) == 4
+    assert abs(aligned[4][1] - (b04_start + 2.0)) < 0.05
+
+
+def test_character_weighted_timings_respects_silence_bounds_and_punctuation_pauses():
+    from manhwa_recap.tts import _character_weighted_timings
+
+    words = _character_weighted_timings(
+        "Wait. Nobody moves.",
+        duration_s=3.0,
+        speech_start_s=0.1,
+        speech_end_s=2.8,
+    )
+    assert [w.text for w in words] == ["Wait.", "Nobody", "moves."]
+    assert words[0].start == pytest.approx(0.1, abs=1e-3)
+    assert words[-1].end == pytest.approx(2.8, abs=1e-3)
+    # Period after "Wait." creates a clear pause before "Nobody" starts.
+    assert words[1].start - words[0].end > 0.3
+    # No extra pause between "Nobody" and "moves."
+    assert abs(words[2].start - words[1].end) < 1e-3
+

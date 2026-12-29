@@ -192,4 +192,5 @@ class RenderConfig(BaseModel):
     hq_seg: bool = False
     resume: bool = False
     clean_work: bool = False
+    skip_storage_check: bool = False
     split_parts: int | None = None
