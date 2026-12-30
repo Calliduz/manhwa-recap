@@ -26,6 +26,7 @@ dependencies = [
 director = ["google-genai"]
 align = ["faster-whisper"]
 kokoro = ["kokoro-onnx"]
+local-vlm = ["transformers>=4.49", "accelerate>=0.34", "bitsandbytes>=0.45", "qwen-vl-utils>=0.0.10"]
 studio = ["faster-whisper", "google-genai"]
 build = ["pyinstaller>=6.10"]
 dev = ["pytest"]

@@ -146,6 +146,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--out-dir", default=None, help="Output directory for sheets and prompt.")
     p_prep.add_argument("--chapter-start", dest="chapter_start", type=int, default=None, help="First chapter to include (1-indexed).")
     p_prep.add_argument("--chapter-end", dest="chapter_end", type=int, default=None, help="Last chapter to include (1-indexed).")
+    p_prep.add_argument(
+        "--compact-sheets",
+        dest="compact_sheets",
+        action="store_true",
+        help="Pack denser VLM-friendly contact sheets (~50%% fewer vision tokens).",
+    )
+
+    # direct-local
+    p_local = sub.add_parser(
+        "direct-local",
+        help="Generate checkpointed BeatSheet JSON with a free local Vision LLM (Qwen2.5-VL 4-bit).",
+    )
+    p_local.add_argument("source", help="Chapter folder, series folder, .cbz/.zip, or OPDS URI.")
+    p_local.add_argument("-o", "--output", required=True, help="Output beats JSON path.")
+    p_local.add_argument("--source-id", default=None, help="Explicit ChapterSource plugin id.")
+    p_local.add_argument("--series-title", dest="series_title", default="", help="Series title for generated BeatSheets.")
+    p_local.add_argument("--work-dir", dest="work_dir", default=None, help="Directory for sliced panels and compact sheets.")
+    p_local.add_argument("--model", default="Qwen/Qwen2.5-VL-7B-Instruct", help="Hugging Face VLM model ID.")
+    p_local.add_argument("--batch-size", dest="batch_size", type=int, default=12, help="Panels per VLM call (default: 12).")
+    p_local.add_argument("--chapter-start", dest="chapter_start", type=int, default=None, help="First chapter to include (1-indexed).")
+    p_local.add_argument("--chapter-end", dest="chapter_end", type=int, default=None, help="Last chapter to include (1-indexed).")
+    p_local.add_argument("--no-resume", dest="resume", action="store_false", default=True, help="Regenerate chapters even if already in output JSON.")
 
     # sources
     sub.add_parser("sources", help="List available built-in and plugin chapter sources.")
@@ -236,7 +258,12 @@ def main(argv: list[str] | None = None) -> int:
             for ch in chapters:
                 ch_dir = source.fetch_chapter(ch, base_out / "raw" / ch.id)
                 sliced_dir = base_out / ch.id
-                manifest = slice_chapter(ch_dir, sliced_dir, chapter_id=ch.id)
+                manifest = slice_chapter(
+                    ch_dir,
+                    sliced_dir,
+                    chapter_id=ch.id,
+                    compact_sheets=args.compact_sheets,
+                )
                 prompt_path = export_director_prompt(
                     manifest,
                     sliced_dir,
@@ -244,6 +271,24 @@ def main(argv: list[str] | None = None) -> int:
                     sheets_dir=sliced_dir / "sheets",
                 )
                 print(f"{ch.id}: {prompt_path}")
+            return 0
+
+        if args.command == "direct-local":
+            from manhwa_recap.director_local import run_direct_local
+
+            out_json = run_direct_local(
+                source=args.source,
+                output_json=Path(args.output),
+                source_id=args.source_id,
+                series_title=args.series_title,
+                work_dir=Path(args.work_dir) if args.work_dir else None,
+                model_id=args.model,
+                batch_size=args.batch_size,
+                chapter_start=args.chapter_start,
+                chapter_end=args.chapter_end,
+                resume=args.resume,
+            )
+            print(f"Done: {out_json}")
             return 0
 
         if args.command == "render":
