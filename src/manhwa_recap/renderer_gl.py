@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import logging
+import sys
 from typing import Any
 
 import numpy as np
@@ -206,7 +207,30 @@ void main() {
 """
 
 
-def _try_init_moderngl(width: int, height: int) -> Any | None:
+_SOFTWARE_GL_MARKERS: tuple[str, ...] = (
+    "llvmpipe",
+    "softpipe",
+    "swrast",
+    "swiftshader",
+    "microsoft basic render",
+)
+
+
+def _is_software_gl_renderer(ctx: Any) -> bool:
+    """Return True when a ModernGL context is backed by a CPU software rasterizer."""
+    info = getattr(ctx, "info", None)
+    if not isinstance(info, dict):
+        return False
+    renderer = str(info.get("GL_RENDERER", "")).lower()
+    return any(marker in renderer for marker in _SOFTWARE_GL_MARKERS)
+
+
+def _try_init_moderngl(
+    width: int,
+    height: int,
+    *,
+    allow_software: bool = False,
+) -> Any | None:
     """Attempt to initialize a headless ModernGL standalone OpenGL context."""
     _ = (width, height)
     try:
@@ -215,18 +239,56 @@ def _try_init_moderngl(width: int, height: int) -> Any | None:
         logger.debug("ModernGL import unavailable: %s", exc)
         return None
 
-    for kwargs in (
-        {"require": 330},
-        {},
-        {"require": 330, "backend": "egl"},
-        {"backend": "egl"},
-    ):
+    if sys.platform.startswith("linux"):
+        candidates: tuple[dict[str, Any], ...] = (
+            {"require": 330, "backend": "egl", "device_index": 0},
+            {"require": 330, "backend": "egl", "device_index": 1},
+            {"require": 330, "backend": "egl"},
+            {"backend": "egl", "device_index": 0},
+            {"backend": "egl"},
+            {"require": 330},
+            {},
+        )
+    else:
+        candidates = (
+            {"require": 330},
+            {},
+            {"require": 330, "backend": "egl"},
+            {"backend": "egl"},
+        )
+
+    software_fallback: Any | None = None
+    for kwargs in candidates:
         try:
             ctx = moderngl.create_standalone_context(**kwargs)
-            return ctx
         except Exception as exc:
             logger.debug("ModernGL context init failed with %s: %s", kwargs, exc)
-    return None
+            continue
+
+        if _is_software_gl_renderer(ctx):
+            info = getattr(ctx, "info", {})
+            logger.debug(
+                "Skipping software ModernGL renderer (%s) for %s",
+                info.get("GL_RENDERER", "unknown") if isinstance(info, dict) else "unknown",
+                kwargs,
+            )
+            if allow_software and software_fallback is None:
+                software_fallback = ctx
+            else:
+                try:
+                    ctx.release()
+                except Exception:
+                    pass
+            continue
+
+        if software_fallback is not None:
+            try:
+                software_fallback.release()
+            except Exception:
+                pass
+        return ctx
+
+    return software_fallback if allow_software else None
 
 
 class GLRenderer:

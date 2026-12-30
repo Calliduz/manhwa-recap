@@ -92,6 +92,85 @@ def test_encoder_nvenc_preferred_in_auto_and_qsv_skips_nvenc(monkeypatch):
     assert nvenc_calls["n"] == 1
 
 
+def test_encoder_ffmpeg_nvenc_fallback_probe_and_writer(tmp_path: Path, monkeypatch):
+    from manhwa_recap import encoder as enc_mod
+
+    monkeypatch.setattr("manhwa_recap.encoder._try_pyav_nvenc_one_frame", lambda: False)
+    monkeypatch.setattr("manhwa_recap.encoder._try_ffmpeg_nvenc_one_frame", lambda: "p")
+    monkeypatch.setattr("manhwa_recap.encoder._try_qsv_one_frame", lambda: False)
+    monkeypatch.setattr("manhwa_recap.encoder.shutil.which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
+
+    assert probe_h264_encoder("auto") == "h264_nvenc"
+    assert enc_mod.nvenc_backend() == "ffmpeg"
+
+    spawned: list[dict] = []
+
+    class _FakeStdin:
+        def __init__(self, buf: bytearray):
+            self.buf = buf
+            self.closed = False
+
+        def write(self, data):
+            self.buf.extend(data)
+
+        def close(self):
+            self.closed = True
+
+    class _FakeStderr:
+        def read(self):
+            return b""
+
+        def close(self):
+            pass
+
+    class _FakeProc:
+        def __init__(self, cmd, **kwargs):
+            self.cmd = cmd
+            self.buf = bytearray()
+            self.stdin = _FakeStdin(self.buf)
+            self.stderr = _FakeStderr()
+            self.terminated = False
+            self.returncode = 0
+            # Simulate ffmpeg creating the output .tmp file
+            self.out_path = Path(cmd[-1])
+            self.out_path.write_bytes(b"fake-mp4")
+            spawned.append({"cmd": cmd, "proc": self})
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+
+        def kill(self):
+            self.terminated = True
+
+    monkeypatch.setattr("manhwa_recap.encoder.subprocess.Popen", _FakeProc)
+
+    # Normal async write + atomic commit
+    out = tmp_path / "nvenc_ffmpeg.mp4"
+    with StreamingVideoWriter(out, 64, 64, fps=24, codec="h264_nvenc", fast=False, async_encode=True) as w:
+        w.write_frame(np.zeros((64, 64, 4), dtype=np.uint8))
+        w.write_frame(np.ones((64, 64, 4), dtype=np.uint8))
+    assert out.is_file()
+    assert out.read_bytes() == b"fake-mp4"
+    assert not out.with_suffix(".mp4.tmp").exists()
+    cmd = spawned[0]["cmd"]
+    assert "h264_nvenc" in cmd
+    assert "rgba" in cmd
+    assert len(spawned[0]["proc"].buf) == 2 * 64 * 64 * 4
+
+    # Sync abort terminates ffmpeg and deletes .tmp
+    out_abort = tmp_path / "nvenc_abort.mp4"
+    w_abort = StreamingVideoWriter(out_abort, 64, 64, fps=24, codec="h264_nvenc", async_encode=False)
+    w_abort.write_frame(np.zeros((64, 64, 3), dtype=np.uint8))
+    w_abort.abort()
+    assert spawned[1]["proc"].terminated is True
+    assert "rgb24" in spawned[1]["cmd"]
+    assert not out_abort.exists()
+    assert not out_abort.with_suffix(".mp4.tmp").exists()
+
+
 def test_streaming_video_writer_accepts_rgba_sync_and_async(tmp_path: Path):
     for async_mode in (False, True):
         out = tmp_path / f"rgba_{'async' if async_mode else 'sync'}.mp4"

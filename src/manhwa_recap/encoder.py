@@ -8,6 +8,8 @@ import logging
 import os
 from pathlib import Path
 import queue
+import shutil
+import subprocess
 import threading
 from typing import Any
 
@@ -19,11 +21,13 @@ logger = logging.getLogger(__name__)
 # Cached per identity of probe function so production probes once per process
 # while monkeypatched tests always observe the active probe function.
 _NVENC_PROBE_CACHE: tuple[object, bool] | None = None
+_PYAV_NVENC_CACHE: tuple[object, bool] | None = None
+_FFMPEG_NVENC_CACHE: tuple[object, str | None] | None = None
 _QSV_PROBE_CACHE: tuple[object, bool] | None = None
 
 
-def _try_nvenc_one_frame() -> bool:
-    """Attempt a tiny 1-frame in-memory h264_nvenc encode to verify NVIDIA GPU support."""
+def _try_pyav_nvenc_one_frame() -> bool:
+    """Attempt a tiny 1-frame in-memory h264_nvenc encode via PyAV."""
     if "h264_nvenc" not in av.codecs_available:
         return False
 
@@ -55,6 +59,102 @@ def _try_nvenc_one_frame() -> bool:
                     "h264_nvenc probe failed with pix_fmt=%s opts=%s: %s", pix_fmt, opts, exc
                 )
     return False
+
+
+def _try_ffmpeg_nvenc_one_frame() -> str | None:
+    """Probe system ffmpeg for h264_nvenc support, returning option style or None."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    raw_frame = bytes(128 * 128 * 3)
+    for style, opts in (
+        ("p", ["-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0"]),
+        ("legacy", ["-preset", "fast"]),
+    ):
+        try:
+            res = subprocess.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-vcodec",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-s",
+                    "128x128",
+                    "-r",
+                    "24",
+                    "-i",
+                    "pipe:0",
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    "h264_nvenc",
+                    *opts,
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-f",
+                    "mp4",
+                    "-movflags",
+                    "frag_keyframe+empty_moov",
+                    "pipe:1",
+                ],
+                input=raw_frame,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode == 0 and len(res.stdout) > 0:
+                return style
+        except Exception as exc:
+            logger.debug("ffmpeg h264_nvenc probe failed with style=%s: %s", style, exc)
+    return None
+
+
+def _cached_pyav_nvenc_ok() -> bool:
+    global _PYAV_NVENC_CACHE
+    probe_fn = _try_pyav_nvenc_one_frame
+    if _PYAV_NVENC_CACHE is not None and _PYAV_NVENC_CACHE[0] is probe_fn:
+        return _PYAV_NVENC_CACHE[1]
+    try:
+        ok = bool(probe_fn())
+    except Exception as exc:
+        logger.debug("PyAV h264_nvenc probe raised unexpectedly: %s", exc)
+        ok = False
+    _PYAV_NVENC_CACHE = (probe_fn, ok)
+    return ok
+
+
+def _cached_ffmpeg_nvenc_style() -> str | None:
+    global _FFMPEG_NVENC_CACHE
+    probe_fn = _try_ffmpeg_nvenc_one_frame
+    if _FFMPEG_NVENC_CACHE is not None and _FFMPEG_NVENC_CACHE[0] is probe_fn:
+        return _FFMPEG_NVENC_CACHE[1]
+    try:
+        style = probe_fn()
+    except Exception as exc:
+        logger.debug("ffmpeg h264_nvenc probe raised unexpectedly: %s", exc)
+        style = None
+    _FFMPEG_NVENC_CACHE = (probe_fn, style)
+    return style
+
+
+def _try_nvenc_one_frame() -> bool:
+    """Verify NVIDIA GPU h264_nvenc support via PyAV or system ffmpeg fallback."""
+    return _cached_pyav_nvenc_ok() or bool(_cached_ffmpeg_nvenc_style())
+
+
+def nvenc_backend() -> str:
+    """Return active NVENC backend: ``'pyav'``, ``'ffmpeg'``, or ``'none'``."""
+    if _cached_pyav_nvenc_ok():
+        return "pyav"
+    if _cached_ffmpeg_nvenc_style():
+        return "ffmpeg"
+    return "none"
 
 
 def _try_qsv_one_frame() -> bool:
@@ -185,6 +285,13 @@ class StreamingVideoWriter:
         self._time_base = Fraction(1, self.fps)
         self._container: Any = None
         self._stream: Any = None
+        self._ffmpeg_style: str | None = (
+            _cached_ffmpeg_nvenc_style()
+            if (self.codec == "h264_nvenc" and not _cached_pyav_nvenc_ok())
+            else None
+        )
+        self._ffmpeg_proc: subprocess.Popen[bytes] | None = None
+        self._ffmpeg_pix_fmt: str | None = None
         self._queue: queue.Queue[Any] | None = None
         self._worker: threading.Thread | None = None
         self._ready_event: threading.Event | None = None
@@ -207,7 +314,7 @@ class StreamingVideoWriter:
             if self._init_exc is not None:
                 self._worker.join(timeout=5.0)
                 raise self._init_exc
-        else:
+        elif self._ffmpeg_style is None:
             self._open_container()
 
     def _open_container(self) -> tuple[Any, Any]:
@@ -248,9 +355,150 @@ class StreamingVideoWriter:
                 self._tmp_path.unlink(missing_ok=True)
             raise
 
+    def _open_ffmpeg_proc(self, in_pix_fmt: str) -> subprocess.Popen[bytes]:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("System ffmpeg not found for h264_nvenc fallback encoding.")
+        if self._ffmpeg_style == "p":
+            nvenc_opts = [
+                "-preset",
+                "p2" if self.fast else "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                "23" if self.fast else "19",
+                "-b:v",
+                "0",
+            ]
+        else:
+            nvenc_opts = ["-preset", "fast"]
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            in_pix_fmt,
+            "-s",
+            f"{self.width}x{self.height}",
+            "-r",
+            str(self.fps),
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "h264_nvenc",
+            *nvenc_opts,
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "mp4",
+            str(self._tmp_path),
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        self._ffmpeg_proc = proc
+        self._ffmpeg_pix_fmt = in_pix_fmt
+        return proc
+
+    def _write_ffmpeg_frame(self, arr: np.ndarray) -> None:
+        fmt = "rgba" if arr.shape[2] == 4 else "rgb24"
+        if self._ffmpeg_proc is None:
+            proc = self._open_ffmpeg_proc(fmt)
+        else:
+            if self._ffmpeg_pix_fmt and fmt != self._ffmpeg_pix_fmt:
+                raise ValueError(
+                    f"Cannot change pixel format mid-stream from {self._ffmpeg_pix_fmt} to {fmt}"
+                )
+            proc = self._ffmpeg_proc
+        if proc.stdin is None:
+            raise RuntimeError("ffmpeg stdin pipe is closed.")
+        proc.stdin.write(memoryview(arr))
+
+    def _finish_ffmpeg_proc(self, *, aborted: bool) -> None:
+        proc = self._ffmpeg_proc
+        self._ffmpeg_proc = None
+        if proc is None:
+            if aborted:
+                self._tmp_path.unlink(missing_ok=True)
+            return
+
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+        if aborted:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    pass
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+            self._tmp_path.unlink(missing_ok=True)
+            return
+
+        stderr_bytes = b""
+        if proc.stderr is not None:
+            try:
+                stderr_bytes = proc.stderr.read() or b""
+            finally:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+        rc = proc.wait()
+        if rc != 0:
+            self._tmp_path.unlink(missing_ok=True)
+            msg = stderr_bytes.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"ffmpeg h264_nvenc failed (rc={rc}): {msg or 'unknown error'}")
+
     def _worker_loop(self) -> None:
         assert self._queue is not None
         assert self._ready_event is not None
+
+        if self._ffmpeg_style is not None:
+            self._ready_event.set()
+            aborted = False
+            try:
+                while True:
+                    item = self._queue.get()
+                    if item is _ABORT_SENTINEL:
+                        aborted = True
+                        break
+                    if item is None:
+                        break
+                    self._write_ffmpeg_frame(item)
+            except BaseException as exc:
+                self._worker_exc = exc
+                aborted = True
+            finally:
+                try:
+                    self._finish_ffmpeg_proc(aborted=aborted)
+                except BaseException as exc:
+                    if not aborted and self._worker_exc is None:
+                        self._worker_exc = exc
+                    self._tmp_path.unlink(missing_ok=True)
+            return
+
         try:
             container, stream = self._open_container()
         except BaseException as exc:
@@ -323,6 +571,11 @@ class StreamingVideoWriter:
             self._frame_index += 1
             return
 
+        if self._ffmpeg_style is not None:
+            self._write_ffmpeg_frame(arr)
+            self._frame_index += 1
+            return
+
         fmt = "rgba" if arr.shape[2] == 4 else "rgb24"
         vf = av.VideoFrame.from_ndarray(arr, format=fmt)
         vf.pts = self._frame_index
@@ -352,7 +605,14 @@ class StreamingVideoWriter:
             if self._worker_exc is not None:
                 self._tmp_path.unlink(missing_ok=True)
                 raise self._worker_exc
-            os.replace(self._tmp_path, self.path)
+            if self._tmp_path.is_file():
+                os.replace(self._tmp_path, self.path)
+            return self.path
+
+        if self._ffmpeg_style is not None:
+            self._finish_ffmpeg_proc(aborted=False)
+            if self._tmp_path.is_file():
+                os.replace(self._tmp_path, self.path)
             return self.path
 
         try:
@@ -360,7 +620,8 @@ class StreamingVideoWriter:
                 self._container.mux(pkt)
         finally:
             self._container.close()
-        os.replace(self._tmp_path, self.path)
+        if self._tmp_path.is_file():
+            os.replace(self._tmp_path, self.path)
         return self.path
 
     def abort(self) -> None:
@@ -382,6 +643,10 @@ class StreamingVideoWriter:
             if self._worker is not None:
                 self._worker.join(timeout=10.0)
             self._tmp_path.unlink(missing_ok=True)
+            return
+
+        if self._ffmpeg_style is not None:
+            self._finish_ffmpeg_proc(aborted=True)
             return
 
         try:

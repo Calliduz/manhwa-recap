@@ -473,6 +473,54 @@ def test_try_init_moderngl_falls_back_to_egl(monkeypatch):
     assert attempts[2] == {"require": 330, "backend": "egl"}
 
 
+def test_try_init_moderngl_skips_software_llvmpipe_on_linux(monkeypatch):
+    import sys
+    import types
+
+    attempts: list[dict] = []
+    released: list[str] = []
+
+    class _FakeCtx:
+        def __init__(self, renderer: str):
+            self.info = {"GL_RENDERER": renderer}
+
+        def release(self):
+            released.append(self.info["GL_RENDERER"])
+
+    t4_ctx = _FakeCtx("Tesla T4/PCIe/SSE2")
+
+    def fake_create_standalone_context(**kwargs):
+        attempts.append(dict(kwargs))
+        if kwargs.get("backend") == "egl" and kwargs.get("device_index") == 0:
+            return _FakeCtx("llvmpipe (LLVM 20.1.2, 256 bits)")
+        if kwargs.get("backend") == "egl" and kwargs.get("device_index") == 1:
+            return t4_ctx
+        raise RuntimeError("No display")
+
+    fake_moderngl = types.ModuleType("moderngl")
+    fake_moderngl.create_standalone_context = fake_create_standalone_context  # type: ignore[attr-defined]
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "moderngl", fake_moderngl)
+
+    ctx = _try_init_moderngl(1080, 1920)
+    assert ctx is t4_ctx
+    assert attempts[0] == {"require": 330, "backend": "egl", "device_index": 0}
+    assert attempts[1] == {"require": 330, "backend": "egl", "device_index": 1}
+    assert released == ["llvmpipe (LLVM 20.1.2, 256 bits)"]
+
+    # When only software llvmpipe is available, return None so auto picks CPURenderer
+    def only_llvmpipe(**kwargs):
+        return _FakeCtx("llvmpipe (LLVM 20.1.2, 256 bits)")
+
+    fake_moderngl.create_standalone_context = only_llvmpipe  # type: ignore[attr-defined]
+    released.clear()
+    assert _try_init_moderngl(1080, 1920, allow_software=False) is None
+    assert len(released) >= 1
+    from manhwa_recap.renderer_cpu import CPURenderer
+
+    assert isinstance(create_renderer(180, 320, mode="recap", backend="auto"), CPURenderer)
+
+
 def test_gl_renderer_return_rgba_matches_rgb_and_allocates_fresh_buffers():
     ctx = _try_init_moderngl(180, 320)
     if ctx is None:
