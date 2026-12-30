@@ -32,7 +32,7 @@ def _try_pyav_nvenc_one_frame() -> bool:
         return False
 
     buf = io.BytesIO()
-    frame_rgb = np.zeros((128, 128, 3), dtype=np.uint8)
+    frame_rgb = np.zeros((256, 256, 3), dtype=np.uint8)
     for pix_fmt in ("nv12", "yuv420p"):
         for opts in ({"preset": "p4", "rc": "vbr", "cq": "23"}, {"preset": "fast"}):
             buf.seek(0)
@@ -40,8 +40,8 @@ def _try_pyav_nvenc_one_frame() -> bool:
             try:
                 with av.open(buf, mode="w", format="mp4") as container:
                     stream = container.add_stream("h264_nvenc", rate=24)
-                    stream.width = 128
-                    stream.height = 128
+                    stream.width = 256
+                    stream.height = 256
                     stream.pix_fmt = pix_fmt
                     stream.time_base = Fraction(1, 24)
                     stream.options = dict(opts)
@@ -66,7 +66,7 @@ def _try_ffmpeg_nvenc_one_frame() -> str | None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None
-    raw_frame = bytes(128 * 128 * 3)
+    raw_frame = bytes(256 * 256 * 3)
     for style, opts in (
         ("p", ["-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0"]),
         ("legacy", ["-preset", "fast"]),
@@ -85,7 +85,7 @@ def _try_ffmpeg_nvenc_one_frame() -> str | None:
                     "-pix_fmt",
                     "rgb24",
                     "-s",
-                    "128x128",
+                    "256x256",
                     "-r",
                     "24",
                     "-i",
@@ -163,15 +163,15 @@ def _try_qsv_one_frame() -> bool:
         return False
 
     buf = io.BytesIO()
-    frame_rgb = np.zeros((128, 128, 3), dtype=np.uint8)
+    frame_rgb = np.zeros((256, 256, 3), dtype=np.uint8)
     for pix_fmt in ("nv12", "yuv420p"):
         buf.seek(0)
         buf.truncate(0)
         try:
             with av.open(buf, mode="w", format="mp4") as container:
                 stream = container.add_stream("h264_qsv", rate=24)
-                stream.width = 128
-                stream.height = 128
+                stream.width = 256
+                stream.height = 256
                 stream.pix_fmt = pix_fmt
                 stream.time_base = Fraction(1, 24)
                 stream.options = {"look_ahead": "0", "global_quality": "23"}
