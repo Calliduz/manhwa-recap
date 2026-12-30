@@ -70,16 +70,43 @@ _MOOD_BPM: dict[str, float] = {
 }
 
 
+def _fft_chunked_filter_in_place(buf: np.ndarray, filter_fn) -> None:
+    """Apply overlap-save FFT filtering directly in place using ~4.4 MB temporary RAM."""
+    n = buf.shape[-1]
+    if n == 0:
+        return
+    if n <= _FFT_CHUNK:
+        buf[...] = filter_fn(buf)
+        return
+
+    left_pad = np.empty((buf.shape[0], 0), dtype=np.float32) if buf.ndim == 2 else np.empty((0,), dtype=np.float32)
+    for start in range(0, n, _FFT_CHUNK):
+        end = min(n, start + _FFT_CHUNK)
+        right_end = min(n, end + _FFT_PAD)
+        tail = buf[..., start:right_end]
+        if left_pad.shape[-1] > 0:
+            window = np.concatenate([left_pad, tail], axis=-1)
+        else:
+            window = tail.astype(np.float32, copy=True)
+        pad_len = left_pad.shape[-1]
+        next_left = buf[..., max(0, end - _FFT_PAD) : end].copy()
+        filtered = filter_fn(window)
+        buf[..., start:end] = filtered[..., pad_len : pad_len + (end - start)]
+        left_pad = next_left
+
+
 def _fft_bandpass(
     signal: np.ndarray,
     sr: int,
     low_hz: float | None = None,
     high_hz: float | None = None,
+    *,
+    in_place: bool = False,
 ) -> np.ndarray:
     """Apply a smooth FFT frequency-domain low/high/band-pass filter (pure NumPy, chunked)."""
     n = signal.shape[-1]
     if n == 0:
-        return signal.astype(np.float32, copy=True)
+        return signal if (in_place and signal.dtype == np.float32) else signal.astype(np.float32, copy=True)
 
     def _filter_slice(buf: np.ndarray) -> np.ndarray:
         m = buf.shape[-1]
@@ -93,6 +120,10 @@ def _fft_bandpass(
             mask *= 0.5 * (1.0 - np.tanh((freqs - high_hz) / width))
         spectrum = np.fft.rfft(buf, axis=-1)
         return np.fft.irfft(spectrum * mask, n=m, axis=-1).astype(np.float32)
+
+    if in_place and signal.dtype == np.float32 and signal.flags.writeable:
+        _fft_chunked_filter_in_place(signal, _filter_slice)
+        return signal
 
     if n <= _FFT_CHUNK:
         return _filter_slice(signal)
@@ -268,50 +299,65 @@ def _decode_audio_stereo(bgm_path: Path, sr: int) -> np.ndarray:
     return np.concatenate(chunks, axis=1).astype(np.float32, copy=False)
 
 
-def _loop_with_crossfade(clip: np.ndarray, target_samples: int, sr: int) -> np.ndarray:
+def _loop_with_crossfade(
+    clip: np.ndarray,
+    target_samples: int,
+    sr: int,
+    *,
+    out: np.ndarray | None = None,
+) -> np.ndarray:
     """Trim or smoothly loop a stereo clip to exactly ``target_samples`` using equal-power crossfade."""
     clip_len = clip.shape[1]
+    buf = (
+        out
+        if (out is not None and out.shape == (2, max(0, target_samples)) and out.dtype == np.float32)
+        else np.zeros((2, max(0, target_samples)), dtype=np.float32)
+    )
     if target_samples <= 0 or clip_len == 0:
-        return np.zeros((2, max(0, target_samples)), dtype=np.float32)
+        if out is not None and target_samples > 0:
+            buf[...] = 0.0
+        return buf
 
     if clip_len >= target_samples:
-        out = clip[:, :target_samples].copy()
-        return _apply_fades(out, int(0.02 * sr), int(0.2 * sr))
+        buf[...] = clip[:, :target_samples]
+        return _apply_fades(buf, int(0.02 * sr), int(0.2 * sr))
 
     xfade = min(int(1.5 * sr), clip_len // 4)
     if xfade <= 1:
-        repeats = (target_samples + clip_len - 1) // clip_len
-        out = np.tile(clip, (1, repeats))[:, :target_samples].copy()
-        return _apply_fades(out, int(0.02 * sr), int(0.2 * sr))
+        pos = 0
+        while pos < target_samples:
+            take = min(clip_len, target_samples - pos)
+            buf[:, pos : pos + take] = clip[:, :take]
+            pos += take
+        return _apply_fades(buf, int(0.02 * sr), int(0.2 * sr))
 
     step = clip_len - xfade
     theta = np.linspace(0.0, 0.5 * np.pi, xfade, dtype=np.float32)
     fade_in = np.sin(theta)
     fade_out = np.cos(theta)
 
-    out = np.zeros((2, target_samples), dtype=np.float32)
     written = min(clip_len, target_samples)
-    out[:, :written] = clip[:, :written]
+    buf[:, :written] = clip[:, :written]
     pos = written
 
     while pos < target_samples:
         ov_start = pos - xfade
         ov_len = min(xfade, target_samples - ov_start)
         if ov_len > 0:
-            out[:, ov_start : ov_start + ov_len] = (
-                out[:, ov_start : ov_start + ov_len] * fade_out[:ov_len]
+            buf[:, ov_start : ov_start + ov_len] = (
+                buf[:, ov_start : ov_start + ov_len] * fade_out[:ov_len]
                 + clip[:, :ov_len] * fade_in[:ov_len]
             )
         rem_start = xfade
         rem_end = min(clip_len, rem_start + (target_samples - pos))
         copy_len = rem_end - rem_start
         if copy_len > 0:
-            out[:, pos : pos + copy_len] = clip[:, rem_start:rem_end]
+            buf[:, pos : pos + copy_len] = clip[:, rem_start:rem_end]
             pos += copy_len
         else:
             pos += step
 
-    return _apply_fades(out, int(0.02 * sr), int(0.2 * sr))
+    return _apply_fades(buf, int(0.02 * sr), int(0.2 * sr))
 
 
 def _synthesize_procedural_bgm_raw(duration_s: float, mood: str, sr: int) -> np.ndarray:
@@ -449,19 +495,29 @@ def _read_tiled(tile: np.ndarray, start_idx: int, end_idx: int) -> np.ndarray:
     return buf
 
 
-def _synthesize_procedural_bgm(duration_s: float, mood: str, sr: int) -> np.ndarray:
+def _synthesize_procedural_bgm(
+    duration_s: float,
+    mood: str,
+    sr: int,
+    *,
+    out: np.ndarray | None = None,
+) -> np.ndarray:
     """Generate a subtle, stereo ambient bed matched to the scene mood (tiled for long tracks)."""
     n = max(0, int(round(duration_s * sr)))
     if n == 0:
         return np.zeros((2, 0), dtype=np.float32)
 
+    buf = out if (out is not None and out.shape == (2, n) and out.dtype == np.float32) else None
     if duration_s > 24.0:
         tile = _make_seamless_mood_tile(mood, _BGM_TILE_S, sr)
-        out = np.empty((2, n), dtype=np.float32)
-        _write_tiled(out, tile, 0, n)
-        return _apply_fades(out, int(0.08 * sr), int(0.25 * sr))
+        target = buf if buf is not None else np.empty((2, n), dtype=np.float32)
+        _write_tiled(target, tile, 0, n)
+        return _apply_fades(target, int(0.08 * sr), int(0.25 * sr))
 
     stereo = _synthesize_procedural_bgm_raw(duration_s, mood, sr)
+    if buf is not None:
+        buf[...] = stereo
+        return _apply_fades(buf, int(0.08 * sr), int(0.25 * sr))
     return _apply_fades(stereo, int(0.08 * sr), int(0.25 * sr))
 
 
@@ -470,6 +526,8 @@ def load_and_loop_bgm(
     duration_s: float,
     mood: str = "tense",
     sr: int = 44100,
+    *,
+    out: np.ndarray | None = None,
 ) -> np.ndarray:
     """Load and seamlessly loop a BGM file, or synthesize a procedural ambient bed."""
     target_samples = max(0, int(round(duration_s * sr)))
@@ -477,10 +535,10 @@ def load_and_loop_bgm(
         return np.zeros((2, 0), dtype=np.float32)
 
     if bgm_path is None:
-        return _synthesize_procedural_bgm(duration_s, mood, sr)
+        return _synthesize_procedural_bgm(duration_s, mood, sr, out=out)
 
     decoded = _decode_audio_stereo(Path(bgm_path), sr)
-    return _loop_with_crossfade(decoded, target_samples, sr)
+    return _loop_with_crossfade(decoded, target_samples, sr, out=out)
 
 
 def _normalize_mood_spans(
@@ -524,6 +582,8 @@ def build_mood_reactive_bgm(
     mood_spans: list[tuple[float, float, str]] | None = None,
     default_mood: str = "tense",
     sr: int = 44100,
+    *,
+    out: np.ndarray | None = None,
 ) -> np.ndarray:
     """Build a BGM track that dynamically shifts mood beds or energy across beat spans."""
     target_samples = max(0, int(round(duration_s * sr)))
@@ -532,10 +592,10 @@ def build_mood_reactive_bgm(
 
     spans = _normalize_mood_spans(mood_spans, duration_s, default_mood)
     if not spans:
-        return load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr)
+        return load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr, out=out)
 
     if bgm_path is not None:
-        base = load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr)
+        base = load_and_loop_bgm(bgm_path, duration_s, mood=default_mood, sr=sr, out=out)
         if len(spans) == 1:
             return base
         hop = max(1, int(round(0.005 * sr)))
@@ -563,7 +623,7 @@ def build_mood_reactive_bgm(
 
     unique_moods = {m for _, _, m in spans}
     if len(unique_moods) == 1:
-        return _synthesize_procedural_bgm(duration_s, spans[0][2], sr)
+        return _synthesize_procedural_bgm(duration_s, spans[0][2], sr, out=out)
 
     # Synthesize ONE seamless 20s tile per unique mood and stitch into a single output buffer.
     tile_dur = min(duration_s, _BGM_TILE_S)
@@ -578,9 +638,15 @@ def build_mood_reactive_bgm(
         if i1 > i0:
             span_idx.append((i0, i1, mood))
 
-    out = np.zeros((2, target_samples), dtype=np.float32)
+    buf = (
+        out
+        if (out is not None and out.shape == (2, target_samples) and out.dtype == np.float32)
+        else np.zeros((2, target_samples), dtype=np.float32)
+    )
+    if out is not None:
+        buf[...] = 0.0
     for i0, i1, mood in span_idx:
-        _write_tiled(out, tiles[mood], i0, i1)
+        _write_tiled(buf, tiles[mood], i0, i1)
 
     # Smooth equal-power crossfade across each span boundary.
     xfade_half_target = max(1, int(round(0.4 * sr)))
@@ -603,13 +669,13 @@ def build_mood_reactive_bgm(
         fade_in = np.sin(theta)
         seg_prev = _read_tiled(tiles[prev_mood], b0, b1)
         seg_cur = _read_tiled(tiles[cur_mood], b0, b1)
-        out[:, b0:b1] = seg_prev * fade_out[np.newaxis, :] + seg_cur * fade_in[np.newaxis, :]
+        buf[:, b0:b1] = seg_prev * fade_out[np.newaxis, :] + seg_cur * fade_in[np.newaxis, :]
 
-    return _apply_fades(out, int(0.08 * sr), int(0.25 * sr))
+    return _apply_fades(buf, int(0.08 * sr), int(0.25 * sr))
 
 
 def _to_stereo_float32(audio: np.ndarray) -> np.ndarray:
-    arr = np.asarray(audio, dtype=np.float32)
+    arr = np.asanyarray(audio, dtype=np.float32)
     if arr.ndim == 1:
         return np.stack([arr, arr], axis=0)
     if arr.ndim == 2:
@@ -846,6 +912,8 @@ def master_voice_track(
     voice_stereo: np.ndarray,
     sr: int = 44100,
     target_lufs: float = TARGET_VOICE_LUFS,
+    *,
+    in_place: bool = False,
 ) -> np.ndarray:
     """Apply 80 Hz rumble cut, gentle vocal compression, and -14 LUFS loudness normalization."""
     voice = _to_stereo_float32(voice_stereo)
@@ -860,8 +928,8 @@ def master_voice_track(
     if not has_signal:
         return voice
 
-    # Step A: Chunked high-pass rumble cut at 80 Hz.
-    hp = _fft_bandpass(voice, sr, low_hz=80.0)
+    # Step A: Chunked high-pass rumble cut at 80 Hz (in-place avoids duplicating multi-GB arrays).
+    hp = _fft_bandpass(voice, sr, low_hz=80.0, in_place=in_place)
 
     # Step B: Chunked RMS vocal compressor (-18 dBFS threshold, 2.8:1 ratio, smooth knee).
     hop = max(1, int(round(0.005 * sr)))
@@ -914,15 +982,13 @@ def master_voice_track(
         ).astype(np.float32)
         hp[:, start:end] *= local_gain[np.newaxis, :]
 
-    # Step C: Integrated loudness normalization + soft peak ceiling at -1.5 dBFS (in-place).
+    # Step C: Integrated loudness normalization + soft peak ceiling at -1.5 dBFS (chunked in-place).
     measured = measure_lufs(hp, sr=sr)
-    if np.isfinite(measured):
-        gain_db = float(np.clip(target_lufs - measured, -12.0, 16.0))
-        scalar = np.float32(10.0 ** (gain_db / 20.0))
-        hp *= scalar
-
+    scalar = np.float32(10.0 ** (float(np.clip(target_lufs - measured, -12.0, 16.0)) / 20.0)) if np.isfinite(measured) else np.float32(1.0)
     for start in range(0, n, _FFT_CHUNK):
         end = min(n, start + _FFT_CHUNK)
+        if np.isfinite(measured):
+            hp[:, start:end] *= scalar
         np.nan_to_num(hp[:, start:end], copy=False, nan=0.0, posinf=0.84, neginf=-0.84)
     return _soft_limit(hp, threshold=0.68, ceiling=0.84, in_place=True)
 
@@ -981,11 +1047,16 @@ def master_bgm_track(
     target_lufs: float = TARGET_BGM_LUFS,
     *,
     vocal_carve: bool = True,
+    in_place: bool = False,
 ) -> np.ndarray:
     """Apply optional vocal-clarity EQ pocket, LUFS loudness normalization, and soft ceiling to BGM."""
     bgm = _to_stereo_float32(bgm_stereo)
     n = bgm.shape[1]
     if n == 0 or target_lufs <= -60.0:
+        if in_place and n > 0 and bgm.flags.writeable:
+            for start in range(0, n, _FFT_CHUNK):
+                bgm[:, start : min(n, start + _FFT_CHUNK)] = 0.0
+            return bgm
         return np.zeros((2, n), dtype=np.float32)
 
     has_signal = False
@@ -994,6 +1065,8 @@ def master_bgm_track(
             has_signal = True
             break
     if not has_signal:
+        if in_place and bgm.flags.writeable:
+            return bgm
         return np.zeros((2, n), dtype=np.float32)
 
     if vocal_carve:
@@ -1010,7 +1083,10 @@ def master_bgm_track(
             spec = np.fft.rfft(buf, axis=-1)
             return np.fft.irfft(spec * mask, n=m, axis=-1).astype(np.float32)
 
-        if n <= _FFT_CHUNK:
+        if in_place and bgm.dtype == np.float32 and bgm.flags.writeable:
+            _fft_chunked_filter_in_place(bgm, _carve_slice)
+            out = bgm
+        elif n <= _FFT_CHUNK:
             out = _carve_slice(bgm)
         else:
             out = np.empty(bgm.shape, dtype=np.float32)
@@ -1022,16 +1098,21 @@ def master_bgm_track(
                 off = start - w0
                 out[:, start:end] = filtered[:, off : off + (end - start)]
     else:
-        out = bgm.astype(np.float32, copy=True)
+        out = bgm if (in_place and bgm.dtype == np.float32 and bgm.flags.writeable) else bgm.astype(np.float32, copy=True)
 
     measured = measure_lufs(out, sr=sr)
     if not np.isfinite(measured):
+        if in_place and out.flags.writeable:
+            for start in range(0, n, _FFT_CHUNK):
+                out[:, start : min(n, start + _FFT_CHUNK)] = 0.0
+            return out
         return np.zeros((2, n), dtype=np.float32)
 
     gain_db = float(np.clip(target_lufs - measured, -36.0, 18.0))
-    out *= np.float32(10.0 ** (gain_db / 20.0))
+    scalar = np.float32(10.0 ** (gain_db / 20.0))
     for start in range(0, n, _FFT_CHUNK):
         end = min(n, start + _FFT_CHUNK)
+        out[:, start:end] *= scalar
         np.nan_to_num(out[:, start:end], copy=False, nan=0.0, posinf=0.65, neginf=-0.65)
     return _soft_limit(out, threshold=0.50, ceiling=0.65, in_place=True)
 
@@ -1045,6 +1126,7 @@ def master_audio_mix(
     sfx_dir: Path | None = None,
     normalize_voice: bool = False,
     bgm_target_lufs: float | None = None,
+    in_place: bool = False,
 ) -> np.ndarray:
     """Combine voice, sidechain-ducked BGM, and timed SFX with a -1 dBFS soft peak limiter."""
     voice = _to_stereo_float32(voice_stereo)
@@ -1056,23 +1138,29 @@ def master_audio_mix(
 
     if voice.shape[1] < n_samples:
         voice = np.pad(voice, ((0, 0), (0, n_samples - voice.shape[1])), mode="constant")
-    else:
+    elif voice.shape[1] > n_samples:
         voice = voice[:, :n_samples]
 
+    can_voice_in_place = bool(in_place and voice.dtype == np.float32 and voice.flags.writeable)
     if normalize_voice:
-        voice = master_voice_track(voice, sr=sr, target_lufs=TARGET_VOICE_LUFS)
+        voice = master_voice_track(
+            voice, sr=sr, target_lufs=TARGET_VOICE_LUFS, in_place=can_voice_in_place
+        )
 
     if bgm.shape[1] < n_samples:
         bgm = np.pad(bgm, ((0, 0), (0, n_samples - bgm.shape[1])), mode="constant")
-    else:
+    elif bgm.shape[1] > n_samples:
         bgm = bgm[:, :n_samples]
 
+    can_bgm_in_place = bool(in_place and bgm.dtype == np.float32 and bgm.flags.writeable)
     if bgm_target_lufs is not None:
-        bgm = master_bgm_track(bgm, sr=sr, target_lufs=bgm_target_lufs)
+        bgm = master_bgm_track(
+            bgm, sr=sr, target_lufs=bgm_target_lufs, in_place=can_bgm_in_place
+        )
 
     duck_hops, duck_hop = _compute_sidechain_hops(voice, sr)
     duck_centers = (np.arange(duck_hops.shape[0], dtype=np.float64) + 0.5) * duck_hop
-    mix = voice.astype(np.float32, copy=True)
+    mix = voice if can_voice_in_place else voice.astype(np.float32, copy=True)
     for start in range(0, n_samples, _FFT_CHUNK):
         end = min(n_samples, start + _FFT_CHUNK)
         duck_chunk = np.interp(

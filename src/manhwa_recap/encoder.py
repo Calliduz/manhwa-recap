@@ -713,14 +713,14 @@ def verify_segment_file(path: Path | str, min_frames: int = 1) -> bool:
 
 
 def _to_stereo_float32(audio: np.ndarray) -> np.ndarray:
-    arr = np.asarray(audio, dtype=np.float32)
+    arr = np.asanyarray(audio, dtype=np.float32)
     if arr.size == 0:
         return np.zeros((2, 0), dtype=np.float32)
     if arr.ndim == 1:
         return np.ascontiguousarray(np.stack([arr, arr], axis=0))
     if arr.ndim == 2:
         if arr.shape[0] == 2:
-            return np.ascontiguousarray(arr)
+            return arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
         if arr.shape[0] == 1:
             return np.ascontiguousarray(np.repeat(arr, 2, axis=0))
         if arr.shape[1] == 2:

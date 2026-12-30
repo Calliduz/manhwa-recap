@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+import gc
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -1233,7 +1235,7 @@ def run_pipeline(
         )
 
     segment_paths: list[Path] = []
-    all_voice_pcms: list[np.ndarray] = []
+    voice_entries: list[tuple[Path, int]] = []
     all_words: list[WordTiming] = []
     all_sfx: list[tuple[float, str]] = []
     all_mood_spans: list[tuple[float, float, str]] = []
@@ -1358,7 +1360,6 @@ def run_pipeline(
                     cfg=cfg,
                 )
                 if meta is not None:
-                    ch_voice = np.load(str(meta["voice_pcm_path"]))
                     ch_n_frames = int(meta.get("n_frames") or 0)
                     if ch_n_frames <= 0:
                         ch_n_frames = probe_segment_frame_count(seg_mp4)
@@ -1367,8 +1368,7 @@ def run_pipeline(
                     cum_video_frames += ch_n_frames
                     target_cum_samples = int(round((cum_video_frames / float(cfg.fps)) * SAMPLE_RATE))
                     target_ch_samples = max(0, target_cum_samples - cum_audio_samples)
-                    ch_voice = _fit_voice_pcm_samples(ch_voice, target_ch_samples, sr=SAMPLE_RATE)
-                    ch_dur_s = ch_voice.shape[1] / float(SAMPLE_RATE)
+                    ch_dur_s = target_ch_samples / float(SAMPLE_RATE)
                     ch_words = [
                         WordTiming(
                             text=w["text"],
@@ -1401,10 +1401,10 @@ def run_pipeline(
                         )
                     mood_votes[ch_dom_mood] += 1
                     segment_paths.append(seg_mp4)
-                    all_voice_pcms.append(ch_voice)
+                    voice_entries.append((Path(str(meta["voice_pcm_path"])), target_ch_samples))
                     all_words.extend(ch_words)
                     all_sfx.extend(ch_sfx)
-                    cum_audio_samples += ch_voice.shape[1]
+                    cum_audio_samples += target_ch_samples
                     global_time_offset_s = cum_audio_samples / float(SAMPLE_RATE)
                     _emit(
                         ProgressEvent(
@@ -1656,7 +1656,7 @@ def run_pipeline(
                 for s, e, m in ch_mood_spans
             )
             segment_paths.append(seg_mp4)
-            all_voice_pcms.append(ch_voice)
+            voice_entries.append((voice_npy, ch_voice.shape[1]))
             all_words.extend(
                 WordTiming(
                     text=w.text,
@@ -1668,6 +1668,7 @@ def run_pipeline(
             all_sfx.extend((global_time_offset_s + t_s, cue) for t_s, cue in ch_sfx)
             cum_audio_samples += ch_voice.shape[1]
             global_time_offset_s = cum_audio_samples / float(SAMPLE_RATE)
+            del ch_voice
     finally:
         prefetch_abort.set()
         if prefetched_fut is not None:
@@ -1679,6 +1680,8 @@ def run_pipeline(
     _check_cancel(cancel_event)
 
     # Stage 6: Master audio mix, PyAV concat/mux, and SRT sidecar.
+    # Release chapter-loop memory before assembling multi-chapter audio buffers.
+    gc.collect()
     mux_elapsed = time.monotonic() - start_clock
     _emit(
         ProgressEvent(
@@ -1693,39 +1696,100 @@ def run_pipeline(
             progress=0.96,
         )
     )
-    voice_master = (
-        np.ascontiguousarray(np.concatenate(all_voice_pcms, axis=1), dtype=np.float32)
-        if any(p.shape[1] > 0 for p in all_voice_pcms)
-        else np.zeros((2, max(1, int(round(global_time_offset_s * SAMPLE_RATE)))), dtype=np.float32)
-    )
-    total_dur_s = voice_master.shape[1] / float(SAMPLE_RATE)
+    total_samples = sum(max(0, n) for _, n in voice_entries)
+    if total_samples <= 0:
+        total_samples = max(1, int(round(global_time_offset_s * SAMPLE_RATE)))
+    total_dur_s = total_samples / float(SAMPLE_RATE)
     dominant_series_mood = mood_votes.most_common(1)[0][0] if mood_votes else "tense"
     bgm_path = Path(cfg.bgm_path).expanduser() if cfg.bgm_path else None
-    if cfg.bgm_volume_db <= -60.0:
-        bgm_stereo = np.zeros((2, max(1, voice_master.shape[1])), dtype=np.float32)
-    else:
-        bgm_stereo = build_mood_reactive_bgm(
-            bgm_path,
-            total_dur_s,
-            mood_spans=all_mood_spans,
-            default_mood=dominant_series_mood,
+
+    # Use disk-backed memmaps for long renders (>= 128 MB per stereo track) so Stage 6
+    # stays well under Colab's 12.7 GB RAM limit even on 50-100+ chapter batches.
+    track_bytes = total_samples * 2 * 4
+    use_memmap = track_bytes >= (128 * 1024 * 1024)
+    mux_tmp_obj: tempfile.TemporaryDirectory[str] | None = None
+    voice_master: np.ndarray | None = None
+    bgm_stereo: np.ndarray | None = None
+    mixed_audio: np.ndarray | None = None
+    voice_mm_path: Path | None = None
+    bgm_mm_path: Path | None = None
+    try:
+        if use_memmap:
+            need_bytes = track_bytes * 2 + 128 * 1024 * 1024
+            mm_parent: Path | None = None
+            try:
+                tmp_root = Path(tempfile.gettempdir())
+                if shutil.disk_usage(tmp_root).free >= need_bytes:
+                    mm_parent = tmp_root
+            except OSError:
+                mm_parent = None
+            if mm_parent is None:
+                mm_parent = audio_dir
+            mux_tmp_obj = tempfile.TemporaryDirectory(prefix="manhwa_mux_", dir=str(mm_parent))
+            mm_dir = Path(mux_tmp_obj.name)
+            voice_mm_path = mm_dir / "voice_master.f32"
+            bgm_mm_path = mm_dir / "bgm_master.f32"
+            voice_master = np.memmap(
+                str(voice_mm_path), dtype=np.float32, mode="w+", shape=(2, total_samples)
+            )
+            voice_master[...] = 0.0
+        else:
+            voice_master = np.zeros((2, total_samples), dtype=np.float32)
+
+        cursor = 0
+        for pcm_path, n_expected in voice_entries:
+            if n_expected <= 0:
+                continue
+            ch_arr = np.load(str(pcm_path))
+            fitted = _fit_voice_pcm_samples(ch_arr, n_expected, sr=SAMPLE_RATE)
+            voice_master[:, cursor : cursor + n_expected] = fitted
+            cursor += n_expected
+            del ch_arr, fitted
+
+        if use_memmap and bgm_mm_path is not None:
+            bgm_stereo = np.memmap(
+                str(bgm_mm_path), dtype=np.float32, mode="w+", shape=(2, total_samples)
+            )
+            bgm_stereo[...] = 0.0
+        else:
+            bgm_stereo = np.zeros((2, total_samples), dtype=np.float32)
+
+        if cfg.bgm_volume_db > -60.0:
+            bgm_stereo = build_mood_reactive_bgm(
+                bgm_path,
+                total_dur_s,
+                mood_spans=all_mood_spans,
+                default_mood=dominant_series_mood,
+                sr=SAMPLE_RATE,
+                out=bgm_stereo,
+            )
+        sfx_to_mix = filter_sfx_events(all_sfx, mode=cfg.mode)
+        mixed_audio = master_audio_mix(
+            voice_master,
+            bgm_stereo,
+            sfx_to_mix,
             sr=SAMPLE_RATE,
+            normalize_voice=True,
+            bgm_target_lufs=cfg.bgm_volume_db,
+            in_place=True,
         )
-    sfx_to_mix = filter_sfx_events(all_sfx, mode=cfg.mode)
-    mixed_audio = master_audio_mix(
-        voice_master,
-        bgm_stereo,
-        sfx_to_mix,
-        sr=SAMPLE_RATE,
-        normalize_voice=True,
-        bgm_target_lufs=cfg.bgm_volume_db,
-    )
+        # Release BGM memmap immediately before muxing to halve peak temporary disk usage.
+        del bgm_stereo
+        bgm_stereo = None
+        if bgm_mm_path is not None:
+            gc.collect()
+            bgm_mm_path.unlink(missing_ok=True)
 
-    if not cfg.skip_storage_check:
-        mux_est = estimate_mux_storage(segment_paths, total_dur_s, out_mp4)
-        ensure_sufficient_storage(mux_est, stage="mux")
+        if not cfg.skip_storage_check:
+            mux_est = estimate_mux_storage(segment_paths, total_dur_s, out_mp4)
+            ensure_sufficient_storage(mux_est, stage="mux")
 
-    concat_segments_mux_audio(segment_paths, mixed_audio, out_mp4, sr=SAMPLE_RATE, faststart=True)
+        concat_segments_mux_audio(segment_paths, mixed_audio, out_mp4, sr=SAMPLE_RATE, faststart=True)
+    finally:
+        del mixed_audio, voice_master, bgm_stereo
+        if mux_tmp_obj is not None:
+            gc.collect()
+            mux_tmp_obj.cleanup()
 
     if cfg.captions:
         final_chunks = chunk_captions(all_words) if all_words else []

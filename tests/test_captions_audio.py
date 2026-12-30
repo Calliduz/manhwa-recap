@@ -810,3 +810,91 @@ def test_caption_renderer_pill_optical_centering_and_word_spacing():
     assert gap >= stroke * 2.0, f"Active word crowds neighbor: gap={gap:.1f}px, stroke={stroke}px"
 
 
+def test_master_audio_mix_in_place_matches_out_of_place_across_fft_chunks():
+    from manhwa_recap import audio as audio_mod
+
+    rng = np.random.default_rng(12345)
+    n = audio_mod._FFT_CHUNK * 2 + 12345  # spans 3 FFT chunks with overlap-save boundaries
+    t = np.linspace(0.0, n / 44100.0, n, endpoint=False, dtype=np.float32)
+    voice_orig = np.stack(
+        [
+            0.25 * np.sin(2.0 * np.pi * 220.0 * t) + 0.05 * rng.standard_normal(n).astype(np.float32),
+            0.25 * np.sin(2.0 * np.pi * 221.0 * t) + 0.05 * rng.standard_normal(n).astype(np.float32),
+        ],
+        axis=0,
+    ).astype(np.float32)
+    bgm_orig = np.stack(
+        [
+            0.12 * np.sin(2.0 * np.pi * 110.0 * t),
+            0.12 * np.sin(2.0 * np.pi * 165.0 * t),
+        ],
+        axis=0,
+    ).astype(np.float32)
+
+    ref = audio_mod.master_audio_mix(
+        voice_orig.copy(),
+        bgm_orig.copy(),
+        [(0.5, "impact"), (14.0, "whoosh")],
+        sr=44100,
+        normalize_voice=True,
+        bgm_target_lufs=-21.0,
+        in_place=False,
+    )
+
+    voice_ip = voice_orig.copy()
+    bgm_ip = bgm_orig.copy()
+    got = audio_mod.master_audio_mix(
+        voice_ip,
+        bgm_ip,
+        [(0.5, "impact"), (14.0, "whoosh")],
+        sr=44100,
+        normalize_voice=True,
+        bgm_target_lufs=-21.0,
+        in_place=True,
+    )
+
+    assert got is voice_ip
+    np.testing.assert_allclose(got, ref, rtol=1e-5, atol=1e-5)
+
+
+def test_memmap_bgm_and_in_place_mix_avoid_full_track_copy(tmp_path):
+    from manhwa_recap import audio as audio_mod
+    from manhwa_recap import encoder as encoder_mod
+
+    sr = 44100
+    n = sr * 2
+    voice_mm = np.memmap(str(tmp_path / "voice.f32"), dtype=np.float32, mode="w+", shape=(2, n))
+    bgm_mm = np.memmap(str(tmp_path / "bgm.f32"), dtype=np.float32, mode="w+", shape=(2, n))
+    t = np.linspace(0.0, 2.0, n, endpoint=False, dtype=np.float32)
+    voice_mm[0] = 0.2 * np.sin(2.0 * np.pi * 300.0 * t)
+    voice_mm[1] = 0.2 * np.sin(2.0 * np.pi * 300.0 * t)
+
+    built_bgm = audio_mod.build_mood_reactive_bgm(
+        None,
+        2.0,
+        mood_spans=[(0.0, 1.0, "tense"), (1.0, 2.0, "action")],
+        default_mood="tense",
+        sr=sr,
+        out=bgm_mm,
+    )
+    assert built_bgm is bgm_mm
+    assert np.max(np.abs(bgm_mm)) > 1e-4
+
+    mixed = audio_mod.master_audio_mix(
+        voice_mm,
+        bgm_mm,
+        [(0.2, "whoosh")],
+        sr=sr,
+        normalize_voice=True,
+        bgm_target_lufs=-21.0,
+        in_place=True,
+    )
+    assert mixed is voice_mm
+    assert np.isfinite(mixed).all()
+
+    enc_view = encoder_mod._to_stereo_float32(mixed)
+    assert np.shares_memory(enc_view, mixed)
+
+    del enc_view, mixed, built_bgm, voice_mm, bgm_mm
+
+
